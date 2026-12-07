@@ -174,6 +174,10 @@ DM @DiscoCentaur: !bankr-remove
 
 Get a key at [connect.quid.li](https://connect.quid.li). Keys are stored encrypted with AES-256-GCM.
 
+`!balance` (in a DM or any channel) DMs you what your Connect wallet holds on the default chain; `!balance solana` for another chain. On Solana it also says whether there's enough SOL for fees: keep about 0.01 SOL, since each send costs a tiny fee and paying someone a token for the first time costs about 0.002 SOL. A Solana send with no SOL for the fee is stopped before it reaches Connect, and a low balance gets a heads-up.
+
+The host's own `QUIDLI_API_KEY` pays only for `BOT_OWNER_ID`. Startup prints `Owner: @name`; if that isn't the account you post from, fix `BOT_OWNER_ID` rather than making a new Connect key.
+
 **Note:** wallet lookup, reputation scores and balance run on the *asker's* key (see below), so
 users who haven't run `!connect` will be prompted to. Drops already required a key, so this
 makes the whole Connect surface consistent rather than adding a new gate. The two public tools
