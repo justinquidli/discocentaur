@@ -18,3 +18,4 @@ npm-debug.log*
 
 # World ID approval audit log
 world-approvals.jsonl
+.update-state.json

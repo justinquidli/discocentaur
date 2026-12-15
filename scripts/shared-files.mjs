@@ -7,6 +7,7 @@ export const SHARED_FILES = [
   'repeat-guard.js',
   'recipients.js',
   'secrets.js',
+  'self-update.js',
   'shutdown.js',
   'wallet-balance.js',
   'test/bankr.test.mjs',
@@ -15,8 +16,10 @@ export const SHARED_FILES = [
   'test/repeat-guard.test.mjs',
   'test/recipients.test.mjs',
   'test/shutdown-secrets.test.mjs',
+  'test/self-update.test.mjs',
   'test/wallet-balance.test.mjs',
   'test/shared-sync.test.mjs',
   'scripts/sync-shared.mjs',
+  'scripts/update.mjs',
   'scripts/shared-files.mjs',
 ];
