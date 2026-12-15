@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import { createRepeatGuard, repeatNote } from '../repeat-guard.js';
 import assert from 'node:assert/strict';
-import { MCP_SEND_TOOLS, formatToolRecord } from '../connect-mcp.js';
+import { MCP_SEND_TOOLS, formatToolRecord, trustBatchOutcome } from '../connect-mcp.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -219,12 +219,14 @@ function buildRunTool() {
     shutdown: { stopping: false, track: (p) => p },
     mcpCallTool: async (name, input, key) => {
       if (!key) throw new Error('MCP tools/call HTTP 401: no key');
-      calls.push({ tool: name, key });
-      return name === 'connect_drop' ? '{"httpStatus":201,"transferHash":"0xabc"}' : '{"ok":true}';
+      calls.push(name === 'connect_trust_create' && Array.isArray(input.to) ? { tool: name, key, input } : { tool: name, key });
+      return name === 'connect_drop' ? '{"httpStatus":201,"transferHash":"0xabc"}'
+        : name === 'connect_trust_create' && Array.isArray(input.to) ? JSON.stringify({ results: input.to.map(() => ({ status: 'confirmed', txHash: '0x1' })) })
+        : '{"ok":true}';
     },
     mcpFailureReason: (err) => (/HTTP 401/.test(err?.message ?? '') ? 'auth' : null),
     redactConnectMe: (t) => t,
-    formatToolRecord,
+    formatToolRecord, trustBatchOutcome,
     _pendingExplorerUrls: [],
     quidliDrop: async (input, key) => { calls.push({ tool: 'connect_drop', key }); return { transferHash: '0xabc', explorerUrl: null }; },
     // Any DB touch means a scheduled/conditional/watcher write happened.
@@ -734,11 +736,13 @@ test('trust_many is held behind one code and writes nothing until confirmed', as
   assert.match(notices[0], /!confirm/);
 });
 
-test('trust_many confirmed: one connect_trust_create per person with the sender key', async () => {
+test('trust_many confirmed: the whole list goes to connect_trust_create in one call, with the sender key', async () => {
   const { runTool, calls, deps } = buildRunTool();
   deps.mcpToolNames.add('connect_trust_create');
   const out = JSON.parse(await runTool(TRUST_BATCH_TOOL, team, { senderId: 'u1', senderApiKey: 'k', confirmed: true }));
-  assert.equal(calls.filter((c) => c.tool === 'connect_trust_create' && c.key === 'k').length, 3);
+  const trustCalls = calls.filter((c) => c.tool === 'connect_trust_create' && c.key === 'k');
+  assert.equal(trustCalls.length, 1);
+  assert.deepEqual(trustCalls[0].input.to, team.targets);
   assert.deepEqual([out.success, out.trusted, out.total], [true, 3, 3]);
 });
 

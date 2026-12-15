@@ -145,8 +145,10 @@ const signature = (t) => JSON.stringify([t.description ?? '', t.inputSchema ?? n
  * @param {Array}  o.tools      the bot's tool array ({ name, description, input_schema })
  * @param {() => Promise<{tools?: Array}>} o.listTools  one tools/list call
  * @param {{log: Function, error: Function}} [o.logger]
+ * @param {(registered: Array) => void} [o.onChange]  called with the registered
+ *   Connect tools on the first good refresh and whenever they change
  */
-export function createMcpRegistry({ tools, listTools, logger = console }) {
+export function createMcpRegistry({ tools, listTools, logger = console, onChange = null }) {
   const names = new Set();
   const sigs = new Map();
   let inFlight = null;
@@ -192,6 +194,10 @@ export function createMcpRegistry({ tools, listTools, logger = console }) {
       }
     }
 
+    if (onChange && (firstRun || added.length || removed.length || changed.length)) {
+      try { onChange(next); } catch (err) { logger.error('[mcp] ⚠️  updating the bot\'s own tools failed:', err?.message ?? err); }
+    }
+
     if (firstRun) {
       // A tool we have always offered that no longer arrives means Connect
       // renamed it, pulled it, or stopped marking it read-only.
@@ -225,5 +231,146 @@ export function createMcpRegistry({ tools, listTools, logger = console }) {
       if (timer) clearInterval(timer);
       timer = null;
     },
+  };
+}
+
+// ─── The bot's own tools that end in a Connect call ──────────────────────────
+// Scheduled and conditional drops, watchers, claim links, swap-and-send and
+// trust_many are the bot's tools, but what they finally do is call connect_drop,
+// connect_lookup or connect_trust_create. Their recipient types and send options
+// are therefore copied from Connect's live schema on every refresh rather than
+// written out here, so a new platform (Bluesky, 2026-12) or option (trustFilter,
+// tokenStandard) reaches them without a code change.
+
+/** connect_drop fields the bot always forwards, before Connect's schema is known. */
+export const DROP_CORE_FIELDS = ['chainId', 'tokenContract', 'recipients', 'amountInWeiPerRecipient'];
+
+// Set by the bot itself, never by the model.
+const BOT_SET_FIELDS = new Set(['idempotencyKey']);
+
+/**
+ * Keeps the bot's own tools in step with the Connect tools they wrap.
+ *
+ * Each link names a bot tool and the Connect tool it ends in:
+ *   { tool: 'schedule_drop', from: 'connect_drop' }
+ *   { tool: 'create_watcher', from: 'connect_drop', omit: ['recipients'] }   // the bot picks recipients
+ *   { tool: 'bankr_swap_and_drop', from: 'connect_lookup', only: ['recipients'] }
+ *   { tool: 'trust_many', from: 'connect_trust_create', only: ['to'], rename: { to: 'targets' } }
+ *
+ * Fields the bot tool defines that Connect does not (delayMinutes, condition…)
+ * are kept as written. Fields Connect defines replace the bot's copy; a field
+ * description the bot wrote is kept in front of Connect's. A field in
+ * DROP_CORE_FIELDS that Connect no longer has is dropped. `optional` lists
+ * Connect-required fields the bot fills itself (chainId always is); `require`
+ * lists fields this bot tool needs even where Connect doesn't (an amount, for a
+ * tool that can't send NFTs).
+ *
+ * Returns { sync(registered), pick(args) }:
+ *   sync — call with the registered Connect tools (createMcpRegistry onChange)
+ *   pick — the connect_drop arguments in `args`, limited to the fields Connect
+ *          currently accepts (it rejects unknown ones), never idempotencyKey
+ */
+export function createToolSchemaSync({ tools, links, logger = console }) {
+  const originals = new Map();
+  let dropFields = new Set(DROP_CORE_FIELDS);
+
+  function sync(registered) {
+    const byName = new Map((registered ?? []).map((t) => [t.name, t]));
+    const drop = byName.get('connect_drop');
+    const dropProps = plainSchema(drop?.inputSchema)?.properties;
+    if (dropProps) dropFields = new Set(Object.keys(dropProps).filter((k) => !BOT_SET_FIELDS.has(k)));
+
+    for (const link of links) {
+      const tool = tools.find((t) => t.name === link.tool);
+      const src = plainSchema(byName.get(link.from)?.inputSchema);
+      if (!tool || !src?.properties) {
+        if (tool) logger.error(`[mcp] ⚠️  ${link.tool}: ${link.from} not available — keeping its current schema`);
+        continue;
+      }
+      if (!originals.has(tool.name)) originals.set(tool.name, structuredClone(tool.input_schema));
+      tool.input_schema = derivedSchema(originals.get(tool.name), src, link);
+    }
+  }
+
+  function pick(args) {
+    const out = {};
+    for (const [k, v] of Object.entries(args ?? {})) if (dropFields.has(k) && v !== undefined) out[k] = v;
+    return out;
+  }
+
+  return { sync, pick, get dropFields() { return new Set(dropFields); } };
+}
+
+/** Pure; exported for tests. */
+export function derivedSchema(orig, src, { omit = [], only = null, rename = {}, optional = [], require = [] } = {}) {
+  const as = (k) => rename[k] ?? k;
+  const srcKeys = Object.keys(src.properties).filter((k) => !BOT_SET_FIELDS.has(k) && !omit.includes(k) && (!only || only.includes(k)));
+  const fromSrc = new Set(srcKeys.map(as));
+  const dropped = new Set(DROP_CORE_FIELDS.filter((k) => !(k in src.properties)).map(as));
+  const origProps = orig?.properties ?? {};
+
+  const properties = {};
+  for (const [k, v] of Object.entries(origProps)) {
+    if (fromSrc.has(k) || (dropped.has(k) && !only)) continue;
+    properties[k] = v;
+  }
+  for (const k of srcKeys) {
+    const live = src.properties[k];
+    const mine = origProps[as(k)]?.description;
+    properties[as(k)] = mine && live.description ? { ...live, description: `${mine} ${live.description}` }
+      : mine ? { ...live, description: mine } : live;
+  }
+
+  const notOptional = new Set(['chainId', ...optional]);
+  const required = [
+    ...(orig?.required ?? []).filter((k) => k in properties && !fromSrc.has(k)),
+    ...(src.required ?? []).filter((k) => srcKeys.includes(k) && !notOptional.has(k)).map(as),
+    ...require.filter((k) => k in properties),
+  ];
+  const out = { ...(orig ?? { type: 'object' }), properties };
+  if (required.length) out.required = [...new Set(required)];
+  else delete out.required;
+  return out;
+}
+
+/**
+ * What one connect_trust_create call for a whole list did, for the model.
+ * Connect attests the list in a single transaction and answers
+ * { results: [{ status: 'confirmed' | 'active' | 'processing', txHash, … }] }
+ * in the order of `to`. Pure; exported for tests.
+ */
+export function trustBatchOutcome(targets, out) {
+  const list = Array.isArray(targets) ? targets : [];
+  const who = (t) => `${t?.type}:${t?.id ?? t?.username}`;
+  let body = null;
+  try { body = typeof out === 'string' ? JSON.parse(out) : out; } catch { /* not JSON */ }
+  const status = Number(body?.httpStatus ?? 0);
+  const err = String(body?.error ?? body?.message ?? (body ? '' : out) ?? '').replace(/\s+/g, ' ').slice(0, 200);
+  if (status >= 400) {
+    return { success: false, trusted: 0, total: list.length, error: err, message: `Connect refused the request (${status}${err ? `: ${err}` : ''}). Nobody was trusted.` };
+  }
+  const results = Array.isArray(body?.results) ? body.results : null;
+  if (!results) {
+    return { success: false, total: list.length, error: err || 'no per-person results', message: 'Connect did not say who was trusted. Check with connect_trust_check before asking again — do not resend.' };
+  }
+  const by = (s) => list.filter((_, i) => results[i]?.status === s).map(who);
+  const created = by('confirmed');
+  const already = by('active');
+  const processing = by('processing');
+  const unknown = list.filter((_, i) => !['confirmed', 'active', 'processing'].includes(results[i]?.status)).map(who);
+  const txHashes = [...new Set(results.map((r) => r?.txHash).filter(Boolean))];
+  return {
+    success: processing.length === 0 && unknown.length === 0,
+    trusted: created.length + already.length,
+    total: list.length,
+    newlyTrusted: created,
+    alreadyTrusted: already,
+    stillProvisioning: processing,
+    ...(unknown.length ? { unknown } : {}),
+    txHashes,
+    message: `Trusted ${created.length + already.length} of ${list.length}` +
+      (already.length ? ` (${already.length} already trusted)` : '') +
+      (processing.length ? `. Still setting up a wallet for ${processing.join(', ')} — ask again in a minute to trust them.` : '.') +
+      (unknown.length ? ` Unclear for ${unknown.join(', ')}.` : ''),
   };
 }
