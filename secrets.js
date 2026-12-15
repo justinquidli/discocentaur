@@ -6,6 +6,10 @@
  * the stored string as-is, so the ciphertext was sent upstream as an API key
  * and the user saw unexplained 401s. Callers already treat null as "no key".
  *
+ * encryptPlaintextKeys() fixes keys saved before MASTER_ENCRYPTION_KEY was set:
+ * they stay readable as plaintext forever otherwise, because only a re-link
+ * re-encrypts them. Each bot runs it once at startup.
+ *
  * Side-effect free so tests can import it.
  * Shared byte-for-byte between TeleCentaur and DiscoCentaur.
  */
@@ -64,4 +68,53 @@ export function createSecretBox(masterKeyHex, { logger = console } = {}) {
       }
     },
   };
+}
+
+/** Shown instead of saving a key when the host hasn't set MASTER_ENCRYPTION_KEY. */
+export const NO_MASTER_KEY_REPLY =
+  "🔒 I can't store keys yet: whoever runs this bot hasn't set MASTER_ENCRYPTION_KEY, " +
+  'so your key would be saved unencrypted. Nothing was saved. Ask them to set it (see the README, "Securing your bot").';
+
+/** Added to every "key linked" reply: encryption protects against outsiders, not the host. */
+export const HOST_ACCESS_NOTE =
+  '🔐 Stored encrypted, but whoever runs this bot can still access it. Only link keys to bots you trust.';
+
+/**
+ * Encrypt any stored key that is still plaintext. Idempotent: encrypted and
+ * empty values are skipped. Every value is checked to decrypt back to itself
+ * before the transaction commits; on any failure nothing is changed.
+ *
+ * SQLite leaves overwritten bytes in the file, so a plain UPDATE would leave the
+ * old plaintext readable in users.db. secure_delete zeroes them, and VACUUM
+ * rewrites the file once anything was changed.
+ *
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {ReturnType<typeof createSecretBox>} box  must be enabled
+ * @param {{table: string, column: string}[]} targets  fixed names from the bot, never user input
+ * @returns {number} how many values were encrypted
+ */
+export function encryptPlaintextKeys(db, box, targets) {
+  if (!box.enabled) return 0;
+  let count = 0;
+  db.exec('PRAGMA secure_delete = ON');
+  db.exec('BEGIN');
+  try {
+    for (const { table, column } of targets) {
+      const rows = db.prepare(`SELECT rowid AS id, "${column}" AS v FROM "${table}" WHERE "${column}" IS NOT NULL AND "${column}" <> ''`).all()
+        .filter((r) => !looksEncrypted(r.v));
+      const update = db.prepare(`UPDATE "${table}" SET "${column}" = ? WHERE rowid = ? AND "${column}" = ?`);
+      for (const r of rows) {
+        const enc = box.encrypt(r.v);
+        if (box.decrypt(enc) !== r.v) throw new Error(`round-trip check failed for ${table}.${column}`);
+        update.run(enc, r.id, r.v);
+        count++;
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  if (count) db.exec('VACUUM');
+  return count;
 }
