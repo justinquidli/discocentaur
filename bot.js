@@ -35,6 +35,8 @@ import { createPayoutApprover, formatPayoutResult } from './payout-approval.js';
 import { appendFileSync } from 'node:fs';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
+import { createAutoUpdater, supervised } from './self-update.js';
+import { fileURLToPath } from 'node:url';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
@@ -87,6 +89,9 @@ const {
   HOST_KEY_ALLOWED_USERS = '',
   HOST_KEY_ALLOWED_ROLES = '',
   // Minds (Animoca Brands) — per-user credentials registered via DM: !minds <key> [mind-name]
+  // Updates to new releases (vX.Y.Z tags): 'true' installs them (default),
+  // 'notify' only tells the owner, 'false' does nothing. See README, "Updating".
+  AUTO_UPDATE = 'true',
 } = process.env;
 
 // Nous Portal is OpenAI-compatible — reuses runOpenAILoop with a custom baseURL,
@@ -3223,6 +3228,17 @@ client.once(Events.ClientReady, (c) => {
   console.log(`   Quidli: ${QUIDLI_API_KEY ? 'API key' : 'x402 payments'}`);
   console.log(`   Bankr: per-user keys (DM !bankr <key>)${BANKR_API_KEY ? ' + owner host key' : ''}`);
   console.log(`   Key storage: ${encKey ? 'encrypted (AES-256-GCM)' : '⚠️  OFF — MASTER_ENCRYPTION_KEY is not set, so users cannot link keys. See README, "Securing your bot"'}`);
+  // New releases: installed (or announced) once a day; the owner is told what changed.
+  const updater = createAutoUpdater({
+    dir: fileURLToPath(new URL('.', import.meta.url)),
+    mode: AUTO_UPDATE,
+    canRestart: supervised(),
+    restart: () => shutdown.shutdown('update'),
+    notifyOwner: (t) => (BOT_OWNER_ID ? c.users.fetch(BOT_OWNER_ID).then((u) => u.send(t)).then(() => {}) : Promise.resolve()).catch(() => {}),
+  });
+  console.log(`   Updates: ${!updater.enabled ? 'off (AUTO_UPDATE=false)' : String(AUTO_UPDATE).toLowerCase() === 'notify' ? 'owner is told about new releases' : supervised() ? 'new releases installed daily, then restarted' : 'new releases installed daily; restart to run them (not under pm2)'}`);
+  updater.reportStartup().catch(() => {});
+  updater.start();
   if (ACTIVE_CHANNELS.size > 0) {
     console.log(`   Active channels: ${[...ACTIVE_CHANNELS].join(', ')}`);
   } else {

@@ -1,5 +1,8 @@
 # DiscoCentaur
 
+> **Running your own copy?** Update once by hand (`git pull && npm ci`, then restart). From then on
+> the bot installs new releases itself and tells you when it has: see [Updating](#updating).
+
 A Claude-powered Discord bot with [Quidli Connect](https://connect.quid.li) integration. Ask it in plain English to look up wallets, check reputation scores, and send tokens — all without anyone needing to share a wallet address.
 
 ## What it can do
@@ -160,6 +163,51 @@ rather than `[SIGKILL]`.
 Stored keys that can't be decrypted (for example after `MASTER_ENCRYPTION_KEY` changed) are
 treated as missing and logged once as `[keys] ⚠️  a stored key … could not be read` — they are
 never sent upstream as a key. A malformed `MASTER_ENCRYPTION_KEY` stops the bot at startup.
+
+## Updating
+
+Releases are git tags (`v1.2.0`, …). Your bot only ever moves to a release, never to whatever was
+last pushed to `main`.
+
+**Automatically (default).** Once a day the bot checks for a newer release. If there is one it:
+
+1. refuses to touch anything if you've edited tracked files or made your own commits — you're
+   told why and nothing changes; `.env` and `users.db` are untracked and always left alone;
+2. moves to the release, and reinstalls packages only if `package.json` / `package-lock.json`
+   changed;
+3. checks the new code (`node --check bot.js`, `npm test`) and puts everything back if that fails;
+4. restarts into it — under pm2 only, since pm2 brings the bot back. Anything already sending
+   finishes first. Not under pm2, you get a message asking you to restart.
+
+After the restart the owner (`BOT_OWNER_ID`) gets a DM saying which release is running and what
+changed. Problems are DMed too, once each.
+
+| `AUTO_UPDATE` | What happens |
+|---|---|
+| `true` (default) | install new releases daily, then restart (pm2) |
+| `notify` | only DM the owner when a release is out |
+| `false` | nothing |
+
+`AUTO_UPDATE_RESTART=exit` makes the bot restart itself outside pm2 — use it only if something
+else restarts the process (systemd `Restart=always`, Docker `--restart always`).
+
+**By hand.**
+
+```bash
+npm run update               # install the newest release, then restart the bot
+npm run update -- --check    # just say whether one is out
+npm run update -- --rollback # undo the last update, then restart; that release is skipped
+```
+
+If an update ever stops the bot from starting, run `npm run update -- --rollback` and restart.
+
+**Publishing a release** (maintainers): merge to `main`, then
+
+```bash
+git tag -a v1.2.0 -m "One line hosts will see in the update DM" && git push origin v1.2.0
+```
+
+Hosts pick it up within a day. Untagged commits never reach them.
 
 ## Securing your bot
 

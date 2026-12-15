@@ -1,11 +1,12 @@
 {
   "name": "centaur-discord",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Claude-powered Discord bot via Anthropic API",
   "main": "bot.js",
   "type": "module",
   "scripts": {
     "start": "node bot.js",
+    "update": "node scripts/update.mjs",
     "dev": "node --watch bot.js",
     "test": "node --test",
     "sync-shared": "node scripts/sync-shared.mjs",
