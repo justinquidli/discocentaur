@@ -8,7 +8,12 @@ import { EventEmitter } from 'node:events';
 import { createCipheriv, randomBytes } from 'node:crypto';
 
 import { createShutdown } from '../shutdown.js';
-import { createSecretBox, looksEncrypted } from '../secrets.js';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { createSecretBox, looksEncrypted, encryptPlaintextKeys } from '../secrets.js';
 
 const quiet = () => {
   const lines = [];
@@ -141,4 +146,75 @@ test('encrypted value with no master key set is null, not passed on as a key', (
 
 test('a malformed master key fails at startup, not on the first /connect', () => {
   assert.throws(() => createSecretBox('abcd'), /64 hex characters/);
+});
+
+// ── encrypting keys saved before MASTER_ENCRYPTION_KEY was set ──────────────
+
+const keyDb = () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE user_keys (user_id TEXT PRIMARY KEY, api_key TEXT NOT NULL DEFAULT \'\', bankr_api_key TEXT)');
+  db.exec('CREATE TABLE user_llm_keys (user_id TEXT, provider TEXT, api_key TEXT NOT NULL, PRIMARY KEY (user_id, provider))');
+  return db;
+};
+const TARGETS = [
+  { table: 'user_keys', column: 'api_key' },
+  { table: 'user_keys', column: 'bankr_api_key' },
+  { table: 'user_llm_keys', column: 'api_key' },
+];
+
+test('plaintext keys are encrypted in place, already-encrypted and empty ones left alone', () => {
+  const box = createSecretBox(KEY, { logger: quiet() });
+  const db = keyDb();
+  const already = box.encrypt('qk_already');
+  db.prepare('INSERT INTO user_keys VALUES (?, ?, ?)').run('1', 'qk_plain', null);
+  db.prepare('INSERT INTO user_keys VALUES (?, ?, ?)').run('2', already, 'bk_plain');
+  db.prepare('INSERT INTO user_keys VALUES (?, ?, ?)').run('3', '', null);
+  db.prepare('INSERT INTO user_llm_keys VALUES (?, ?, ?)').run('1', 'anthropic', 'sk-ant-plain');
+
+  assert.equal(encryptPlaintextKeys(db, box, TARGETS), 3);
+
+  const rows = db.prepare('SELECT * FROM user_keys ORDER BY user_id').all();
+  assert.ok(looksEncrypted(rows[0].api_key));
+  assert.equal(box.decrypt(rows[0].api_key), 'qk_plain');
+  assert.equal(rows[1].api_key, already, 'an encrypted value is not re-encrypted');
+  assert.equal(box.decrypt(rows[1].bankr_api_key), 'bk_plain');
+  assert.equal(rows[2].api_key, '', 'an empty slot stays empty');
+  assert.equal(rows[2].bankr_api_key, null);
+  assert.equal(box.decrypt(db.prepare('SELECT api_key FROM user_llm_keys').get().api_key), 'sk-ant-plain');
+
+  assert.equal(encryptPlaintextKeys(db, box, TARGETS), 0, 'a second run changes nothing');
+});
+
+test('no master key: nothing is touched', () => {
+  const db = keyDb();
+  db.prepare('INSERT INTO user_keys VALUES (?, ?, ?)').run('1', 'qk_plain', null);
+  assert.equal(encryptPlaintextKeys(db, createSecretBox('', { logger: quiet() }), TARGETS), 0);
+  assert.equal(db.prepare('SELECT api_key FROM user_keys').get().api_key, 'qk_plain');
+});
+
+test('a failure part-way rolls everything back', () => {
+  const box = createSecretBox(KEY, { logger: quiet() });
+  const db = keyDb();
+  db.prepare('INSERT INTO user_keys VALUES (?, ?, ?)').run('1', 'qk_plain', null);
+  assert.throws(() => encryptPlaintextKeys(db, box, [...TARGETS, { table: 'missing_table', column: 'api_key' }]));
+  assert.equal(db.prepare('SELECT api_key FROM user_keys').get().api_key, 'qk_plain');
+});
+
+test('no copy of the old plaintext is left in the database file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'keys-'));
+  try {
+    const file = join(dir, 'users.db');
+    const box = createSecretBox(KEY, { logger: quiet() });
+    const db = new DatabaseSync(file);
+    db.exec('CREATE TABLE user_keys (user_id TEXT PRIMARY KEY, api_key TEXT NOT NULL DEFAULT \'\', bankr_api_key TEXT)');
+    db.exec('CREATE TABLE user_llm_keys (user_id TEXT, provider TEXT, api_key TEXT NOT NULL, PRIMARY KEY (user_id, provider))');
+    const plain = Array.from({ length: 5 }, (_, i) => `qk_plaintext_marker_${i}_${'x'.repeat(40)}`);
+    plain.forEach((k, i) => db.prepare('INSERT INTO user_keys VALUES (?, ?, ?)').run(String(i), k, null));
+    assert.equal(encryptPlaintextKeys(db, box, TARGETS), 5);
+    db.close();
+    const bytes = readFileSync(file);
+    for (const k of plain) assert.ok(!bytes.includes(Buffer.from(k)), 'plaintext still in the file');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

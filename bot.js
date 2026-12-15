@@ -35,7 +35,7 @@ import { createPayoutApprover, formatPayoutResult } from './payout-approval.js';
 import { appendFileSync } from 'node:fs';
 import { createMcpRegistry, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
-import { createSecretBox } from './secrets.js';
+import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
 import { solanaFeeCheck, solanaFailHint, parseBalanceCommand, balanceChain, formatBalance } from './wallet-balance.js';
@@ -95,7 +95,6 @@ const {
 // per explicit request, so tool-call behavior may be less reliable than Claude/GPT/Gemini.
 const NOUS_API_BASE_URL = 'https://inference-api.nousresearch.com/v1';
 
-const REQUIRE_USER_LLM = REQUIRE_USER_LLM_KEY === 'true';
 
 if (!DISCORD_TOKEN) throw new Error('DISCORD_TOKEN is required');
 if (!ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is required');
@@ -307,17 +306,27 @@ const SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + defaultChainPrompt(DEFAULT_CHAIN_INFO
 // ─── Encryption helpers ───────────────────────────────────────────────────────
 
 // AES-256-GCM encryption using MASTER_ENCRYPTION_KEY from .env.
-// If no key is set, values are stored in plaintext (with a warning on startup).
+// If no key is set, users can't link keys at all (see NO_MASTER_KEY_REPLY).
 // See secrets.js. A stored key that can't be decrypted comes back as null
 // ("no key") with a log line, never as ciphertext sent upstream as a key.
 const secretBox = createSecretBox(MASTER_ENCRYPTION_KEY);
 const encKey = secretBox.enabled;
-const encrypt = (plaintext) => secretBox.encrypt(plaintext);
+// User keys are never saved unencrypted: every command that stores one checks
+// encKey first and replies NO_MASTER_KEY_REPLY. This throw backs that up.
+const encrypt = (plaintext) => {
+  if (!encKey) throw new Error('refusing to store a key: MASTER_ENCRYPTION_KEY is not set');
+  return secretBox.encrypt(plaintext);
+};
 const decrypt = (stored) => secretBox.decrypt(stored);
 
 // ─── Per-user key store ───────────────────────────────────────────────────────
 
 const db = new DatabaseSync('./users.db');
+// Wait for a lock rather than failing (a second process on the same file), and
+// zero the bytes of overwritten or deleted values so an old key or a !revoke'd
+// one doesn't linger in the file.
+db.exec('PRAGMA busy_timeout = 5000');
+db.exec('PRAGMA secure_delete = ON');
 db.exec(`CREATE TABLE IF NOT EXISTS user_keys (
   discord_id      TEXT PRIMARY KEY,
   api_key         TEXT NOT NULL,
@@ -426,6 +435,25 @@ function deleteUserApiKey(discordId) {
 // controls a wallet that can trade, so it is never shared across users.
 try { db.exec(`ALTER TABLE user_keys ADD COLUMN bankr_api_key TEXT`); } catch { }
 
+// Keys saved before MASTER_ENCRYPTION_KEY was set are still plaintext; encrypt
+// them now rather than waiting for each user to link again.
+if (encKey) {
+  // A failure here must not stop the bot: the keys stay readable as before and
+  // the next start tries again.
+  try {
+    const fixed = encryptPlaintextKeys(db, secretBox, [
+      { table: 'user_keys', column: 'api_key' },
+      { table: 'user_keys', column: 'bankr_api_key' },
+      { table: 'user_keys', column: 'minds_api_key' },
+      { table: 'user_keys', column: 'llm_api_key' },
+      { table: 'user_llm_keys', column: 'api_key' },
+    ]);
+    if (fixed) console.log(`[keys] encrypted ${fixed} key(s) that were stored before MASTER_ENCRYPTION_KEY was set`);
+  } catch (err) {
+    console.error(`[keys] ⚠️  could not encrypt older plaintext keys (${err.message}); will retry on next start`);
+  }
+}
+
 function getUserBankrKey(userId) {
   const row = db.prepare('SELECT bankr_api_key FROM user_keys WHERE discord_id = ?').get(String(userId));
   return row?.bankr_api_key ? decrypt(row.bankr_api_key) : null;
@@ -487,6 +515,11 @@ function getUserMindsCredentials(discordId) {
     mindId: row.minds_mind_id ?? null,
     aliasCreatedAt: row.minds_alias_created_at ?? null,
   };
+}
+
+// Alias rotation doesn't touch the stored key, so it works on any host.
+function updateUserMindsAlias(discordId, alias) {
+  db.prepare('UPDATE user_keys SET minds_alias = ?, minds_alias_created_at = unixepoch() WHERE discord_id = ?').run(alias, discordId);
 }
 
 function setUserMindsCredentials(discordId, apiKey, alias, mindName, mindId) {
@@ -2213,7 +2246,7 @@ async function runMindsBackground(contextId, text, replyMsg, senderId, mindName)
         const rotateClient = createMindsClient({ builderApiKey: creds.apiKey });
         const newAlias = `dc${senderId.slice(-8)}${randomBytes(2).toString('hex')}`;
         await rotateClient.ensureConversation(newAlias, creds.mindId);
-        setUserMindsCredentials(senderId, creds.apiKey, newAlias, creds.name, creds.mindId);
+        updateUserMindsAlias(senderId, newAlias);
         creds = getUserMindsCredentials(senderId);
         console.log(`[minds] Rotated alias for ${senderId} → ${newAlias}`);
       } catch (err) {
@@ -2685,9 +2718,12 @@ async function handleMessage(message) {
         return;
       }
     } else {
-      // anthropic (default). BYOLLM users without an Anthropic key but with an
-      // OpenRouter key get Claude routed through OpenRouter on their own credits.
-      if (REQUIRE_USER_LLM && !isOwner && !anthKey && orKey) {
+      // anthropic (default). Someone who may not use the host's key, with no
+      // Anthropic key of their own but an OpenRouter one, gets Claude through
+      // OpenRouter on their own credits. The host-key gate above lets them through
+      // on the OpenRouter key alone, so this must not depend on REQUIRE_USER_LLM_KEY:
+      // it did, and with that unset they ran on the host's ANTHROPIC_API_KEY.
+      if (!anthKey && orKey && !mayUseHostKey(message.author.id, message.author.username, message.member)) {
         accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
           baseURL: 'https://openrouter.ai/api/v1',
           model: OPENROUTER_CLAUDE_SLUG,
@@ -2738,6 +2774,13 @@ async function handleMessage(message) {
 
 // ─── DM command handler ───────────────────────────────────────────────────────
 
+const KEY_IN_CHANNEL_RE = /(?:^|\s)!(bankr|connect|llm|minds)(?![-\w])[\s:=]+(?:[a-z]+\s+)?[`<'"]*[A-Za-z0-9_\-.]{16,}/i;
+
+// Discord doesn't let bots delete a user's messages in a DM, so the key would
+// sit in their history. Say so on every reply to a message that carried one.
+const DM_KEY_NOTE = '\n\n🧹 Discord won\'t let me delete your message here. Please delete it yourself so the key isn\'t left in this DM.';
+const refuseUnencrypted = (message) => message.reply(NO_MASTER_KEY_REPLY + DM_KEY_NOTE).catch(() => {});
+
 async function handleDM(message) {
   const content = message.content.trim();
 
@@ -2747,11 +2790,14 @@ async function handleDM(message) {
       await message.reply('Please provide your API key: `!connect <your-api-key>`');
       return;
     }
+    if (!encKey) return refuseUnencrypted(message);
     setUserApiKey(message.author.id, apiKey);
     await message.reply(
       '✅ Connected! Drops will now use your Smart Send wallet.\n\n' +
-      '⚠️ Your API key is stored encrypted and only has access to your Smart Send balance — not your main wallet. ' +
-      'Keep only amounts you\'re comfortable with for sending. DM `!revoke` anytime to disconnect.'
+      '⚠️ Your API key only has access to your Smart Send balance — not your main wallet. ' +
+      'Keep only amounts you\'re comfortable with for sending. DM `!revoke` anytime to disconnect, ' +
+      'and you can revoke the key itself at connect.quid.li.\n\n' +
+      HOST_ACCESS_NOTE + DM_KEY_NOTE
     );
     // First setup: ask once. Someone reconnecting keeps what they chose.
     if (!getSendGuard(message.author.id)) {
@@ -2781,11 +2827,14 @@ async function handleDM(message) {
         + '\nTo set or replace it: `!bankr <your-bankr-api-key>` (create one at https://bankr.bot/api — Agent API and Wallet API on, Read Only off).');
       return;
     }
+    if (!encKey) return refuseUnencrypted(message);
     setUserBankrKey(message.author.id, apiKey);
     console.log(`[bankr] key linked for ${message.author.id}`);
     await message.reply(
       '✅ Bankr linked. I can now trade and check balances on your Bankr wallet when you ask.\n\n' +
-      '⚠️ This key controls your Bankr wallet — keep only what you\'re comfortable with there. DM `!bankr-remove` anytime to unlink, or `!bankr` to check status.'
+      '⚠️ This key controls your Bankr wallet — keep only what you\'re comfortable with there. DM `!bankr-remove` anytime to unlink, or `!bankr` to check status. ' +
+      'Revoke the key at bankr.bot/api if you stop using this bot.\n\n' +
+      HOST_ACCESS_NOTE + DM_KEY_NOTE
     );
     return;
   }
@@ -2811,6 +2860,7 @@ async function handleDM(message) {
       );
       return;
     }
+    if (!encKey) return refuseUnencrypted(message);
 
     try {
       const client = createMindsClient({ builderApiKey: apiKey });
@@ -2818,7 +2868,7 @@ async function handleDM(message) {
       const enabledMinds = minds.filter((m) => m.isEnabled);
 
       if (enabledMinds.length === 0) {
-        await message.reply('❌ No enabled Minds found on your account. Visit https://build.hellominds.ai to set one up.');
+        await message.reply('❌ No enabled Minds found on your account. Visit https://build.hellominds.ai to set one up.' + DM_KEY_NOTE);
         return;
       }
 
@@ -2827,7 +2877,7 @@ async function handleDM(message) {
         selectedMind = enabledMinds.find((m) => m.name.toLowerCase() === mindName.toLowerCase());
         if (!selectedMind) {
           const names = enabledMinds.map((m) => `\`${m.name}\``).join(', ');
-          await message.reply(`❌ Mind \`${mindName}\` not found or not enabled.\nYour enabled Minds: ${names}`);
+          await message.reply(`❌ Mind \`${mindName}\` not found or not enabled.\nYour enabled Minds: ${names}` + DM_KEY_NOTE);
           return;
         }
       } else {
@@ -2843,9 +2893,10 @@ async function handleDM(message) {
         ? `\n\nTo use a different Mind: \`!minds <key> <mind-name>\`\nYour other enabled Minds: ${otherMinds.map((m) => `\`${m.name}\``).join(', ')}`
         : '';
 
-      await message.reply(`✅ Connected to your **${selectedMind.name}** Mind. When the channel is in Minds mode, your messages will go to this Mind.${switchHint}`);
+      await message.reply(`✅ Connected to your **${selectedMind.name}** Mind. When the channel is in Minds mode, your messages will go to this Mind.${switchHint}\n\n` +
+        HOST_ACCESS_NOTE + DM_KEY_NOTE);
     } catch (err) {
-      await message.reply(`❌ Failed to connect: ${err.message}`);
+      await message.reply(`❌ Failed to connect: ${err.message}` + DM_KEY_NOTE);
     }
     return;
   }
@@ -2878,16 +2929,18 @@ async function handleDM(message) {
         '  `!llm hermes <key> [model]`\n' +
         '  Example: `!llm hermes sk-... tencent/hy4-flash:free`  (free tier)\n' +
         '  Nous Portal proxies 200+ models — see portal.nousresearch.com/info\n\n' +
-        'Your key is stored encrypted and used instead of the host key. DM `!llm-remove` to disconnect.'
+        'Your key is stored encrypted and used instead of the host key. DM `!llm-remove` to disconnect.\n' +
+        'Tip: set a spending limit on the key with your provider.'
       );
       return;
     }
 
     if (!['anthropic', 'gemini', 'openai', 'openrouter', 'hermes'].includes(provider)) {
-      await message.reply('Unknown provider. Use: `anthropic`, `gemini`, `openai`, `openrouter`, or `hermes`');
+      await message.reply('Unknown provider. Use: `anthropic`, `gemini`, `openai`, `openrouter`, or `hermes`' + DM_KEY_NOTE);
       return;
     }
 
+    if (!encKey) return refuseUnencrypted(message);
     setUserLlmKey(message.author.id, provider, apiKey, model);
     const modelNote = provider === 'openrouter' ? ` (model: ${model || 'openai/gpt-4o'})`
       : provider === 'hermes' ? ` (model: ${model || NOUS_MODEL})`
@@ -2896,7 +2949,9 @@ async function handleDM(message) {
       `✅ Connected your ${provider} key${modelNote}.\n\n` +
       `This applies wherever a channel is running on ${provider}. If a channel is on a different ` +
       `provider, say "switch to ${provider}" there first — then it'll run on your own credits.\n\n` +
-      '⚠️ Your key is stored encrypted. DM `!llm-remove` anytime to disconnect.'
+      'DM `!llm-remove` anytime to disconnect. Tip: set a spending limit on this key with your provider, ' +
+      'so a leaked key can only cost so much.\n\n' +
+      HOST_ACCESS_NOTE + DM_KEY_NOTE
     );
     return;
   }
@@ -3167,7 +3222,7 @@ client.once(Events.ClientReady, (c) => {
   console.log(`   Minds: per-user keys (DM !minds <key> to register)`);
   console.log(`   Quidli: ${QUIDLI_API_KEY ? 'API key' : 'x402 payments'}`);
   console.log(`   Bankr: per-user keys (DM !bankr <key>)${BANKR_API_KEY ? ' + owner host key' : ''}`);
-  console.log(`   Key storage: ${encKey ? 'encrypted (AES-256-GCM)' : '⚠️  plaintext — set MASTER_ENCRYPTION_KEY to encrypt'}`);
+  console.log(`   Key storage: ${encKey ? 'encrypted (AES-256-GCM)' : '⚠️  OFF — MASTER_ENCRYPTION_KEY is not set, so users cannot link keys. See README, "Securing your bot"'}`);
   if (ACTIVE_CHANNELS.size > 0) {
     console.log(`   Active channels: ${[...ACTIVE_CHANNELS].join(', ')}`);
   } else {
@@ -3221,10 +3276,15 @@ client.on(Events.MessageCreate, async (message) => {
     handleDM(message).catch((err) => console.error('[dm] unhandled error:', err));
     return;
   }
-  // A Bankr key posted in a server channel must never reach the model or history.
-  if (/^(<@!?\d+>\s*)?!bankr(?![-\w])[\s:=]*\S/i.test(message.content.trim())) {
+  // A key posted in a server channel must never reach the model or history.
+  // Matches a key command anywhere in the message (after a user or role mention,
+  // or mid-sentence), but only when a key-length token follows, so a short
+  // argument or another bot's command with the same name is left alone.
+  const keyCmd = message.content.match(KEY_IN_CHANNEL_RE);
+  if (keyCmd) {
+    const cmd = keyCmd[1].toLowerCase();
     const deleted = await message.delete().then(() => true).catch(() => false);
-    await message.channel.send(`<@${message.author.id}> never post a Bankr key in a channel — DM me \`!bankr <key>\` instead.${deleted ? ' (Deleted your message.)' : ' I could not delete it — delete it yourself and rotate the key.'}`).catch(() => {});
+    await message.channel.send(`<@${message.author.id}> never post a key in a channel — DM me \`!${cmd} ...\` instead.${deleted ? ' (Deleted your message.)' : ' I could not delete it — delete it yourself and replace the key.'}`).catch(() => {});
     return;
   }
   // Check channel watchers on every message (no @mention needed)
