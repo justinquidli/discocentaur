@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 
 import {
   selectMcpTools, createMcpRegistry, MCP_CONFIRM_TOOLS, MCP_LEGACY_ALLOWLIST,
+  createToolSchemaSync, derivedSchema, trustBatchOutcome, DROP_CORE_FIELDS,
 } from '../connect-mcp.js';
 
 const ro = (name, extra = {}) => ({ name, description: `${name} v1`, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true }, ...extra });
@@ -197,4 +198,134 @@ test('a balance is recorded only where amounts may be shown; other tools never',
   assert.equal(formatToolRecord('connect_drop_balance', { chainId: 5042 }, out), null);
   assert.equal(formatToolRecord('connect_lookup', {}, '{"results":[]}', { showAmounts: true }), null);
   assert.equal(formatToolRecord('connect_drop', {}, 'not json'), null);
+});
+
+// ── The bot's own tools follow Connect's live schema ─────────────────────────
+
+const liveDrop = (types = ['email', 'telegram', 'bluesky', 'wallet'], extra = {}) => ({
+  name: 'connect_drop',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      idempotencyKey: { type: 'string' },
+      chainId: { type: 'integer' },
+      tokenContract: { type: ['string', 'null'] },
+      recipients: { type: 'array', description: 'bluesky (DID or handle)', items: { type: 'object', properties: { type: { type: 'string', enum: types } }, required: ['type'] } },
+      amountInWeiPerRecipient: { type: 'string' },
+      trustFilter: { type: 'object' },
+      ...extra,
+    },
+    required: ['idempotencyKey', 'chainId', 'recipients'],
+    additionalProperties: false,
+  },
+});
+const liveTrust = { name: 'connect_trust_create', inputSchema: { type: 'object', properties: { to: { type: 'array', maxItems: 50, items: { type: 'object', properties: { type: { type: 'string', enum: ['github', 'bluesky'] } } } }, level: { type: 'integer' } }, required: ['to', 'level'] } };
+const botTools = () => [
+  { name: 'schedule_drop', input_schema: { type: 'object', properties: {
+    delayMinutes: { type: 'number', description: 'minutes' },
+    recipients: { type: 'array', items: { type: 'object' } },
+    amountInWeiPerRecipient: { type: 'string' }, tokenContract: { type: 'string' },
+    chainId: { type: 'number', description: 'Default Base.' },
+  }, required: ['delayMinutes', 'recipients', 'amountInWeiPerRecipient', 'tokenContract'] } },
+  { name: 'create_watcher', input_schema: { type: 'object', properties: { triggerPhrase: { type: 'string' }, amountInWeiPerRecipient: { type: 'string' }, tokenContract: { type: 'string' } }, required: ['triggerPhrase', 'amountInWeiPerRecipient', 'tokenContract'] } },
+  { name: 'trust_many', input_schema: { type: 'object', properties: { targets: { type: 'array', description: 'The people.', items: { type: 'object' } }, level: { type: 'integer' } }, required: ['targets', 'level'] } },
+];
+const links = [
+  { tool: 'schedule_drop', from: 'connect_drop' },
+  { tool: 'create_watcher', from: 'connect_drop', omit: ['recipients'], require: ['amountInWeiPerRecipient'] },
+  { tool: 'trust_many', from: 'connect_trust_create', only: ['to'], rename: { to: 'targets' } },
+];
+
+test('a platform Connect adds reaches the bot\'s own tools on the next sync', () => {
+  const tools = botTools();
+  const sync = createToolSchemaSync({ tools, links, logger: quiet });
+  sync.sync([liveDrop(['email', 'telegram']), liveTrust]);
+  const types = () => tools[0].input_schema.properties.recipients.items.properties.type.enum;
+  assert.deepEqual(types(), ['email', 'telegram']);
+  sync.sync([liveDrop(['email', 'telegram', 'bluesky']), liveTrust]);
+  assert.deepEqual(types(), ['email', 'telegram', 'bluesky']);
+  assert.deepEqual(tools[2].input_schema.properties.targets.items.properties.type.enum, ['github', 'bluesky']);
+});
+
+test('synced schemas keep the bot\'s own fields and descriptions, take Connect\'s options, never idempotencyKey', () => {
+  const tools = botTools();
+  createToolSchemaSync({ tools, links, logger: quiet }).sync([liveDrop(), liveTrust]);
+  const [sched, watch, trust] = tools.map((t) => t.input_schema);
+  assert.deepEqual(sched.properties.delayMinutes, { type: 'number', description: 'minutes' });
+  assert.ok(sched.properties.trustFilter, 'new connect_drop option offered');
+  assert.equal(sched.properties.idempotencyKey, undefined);
+  assert.equal(sched.properties.tokenContract.type, 'string', 'plain types, as the model is shown');
+  assert.match(sched.properties.chainId.description, /^Default Base\./);
+  assert.deepEqual(sched.required.sort(), ['delayMinutes', 'recipients'], 'chainId is filled by the bot; amount and token follow Connect (NFT and native sends)');
+  assert.equal(watch.properties.recipients, undefined, 'the bot picks watcher recipients');
+  assert.deepEqual(watch.required, ['triggerPhrase', 'amountInWeiPerRecipient'], 'require keeps an amount the bot tool needs');
+  assert.match(trust.properties.targets.description, /^The people\./);
+  assert.equal(trust.properties.targets.maxItems, 50);
+  assert.deepEqual(trust.required, ['level', 'targets']);
+});
+
+test('until Connect answers, and if a source tool disappears, the bot keeps its current schema', () => {
+  const tools = botTools();
+  const before = structuredClone(tools);
+  const sync = createToolSchemaSync({ tools, links, logger: quiet });
+  sync.sync([]);
+  assert.deepEqual(tools, before);
+  assert.deepEqual(sync.pick({ chainId: 1, recipients: [], trustFilter: {}, delayMinutes: 5 }), { chainId: 1, recipients: [] });
+  assert.deepEqual([...sync.dropFields].sort(), [...DROP_CORE_FIELDS].sort());
+});
+
+test('pick forwards exactly the connect_drop fields Connect accepts', () => {
+  const sync = createToolSchemaSync({ tools: [], links: [], logger: quiet });
+  sync.sync([liveDrop()]);
+  const stored = { delayMinutes: 5, presenceFilter: {}, idempotencyKey: 'old', chainId: 8453, recipients: [{ type: 'bluesky', username: 'a.bsky.social' }], amountInWeiPerRecipient: '1', trustFilter: { mode: 'skip' }, tokenContract: undefined };
+  assert.deepEqual(sync.pick(stored), { chainId: 8453, recipients: stored.recipients, amountInWeiPerRecipient: '1', trustFilter: { mode: 'skip' } });
+});
+
+test('derivedSchema: optional keeps a Connect-required field optional for the bot', () => {
+  const out = derivedSchema({ type: 'object', properties: { presenceFilter: { type: 'object' } }, required: [] }, { properties: { recipients: { type: 'array' }, chainId: {} }, required: ['recipients', 'chainId'] }, { optional: ['recipients'] });
+  assert.equal(out.required, undefined);
+  assert.ok(out.properties.presenceFilter && out.properties.recipients);
+});
+
+test('a hook error never breaks the tool refresh', async () => {
+  const tools = [];
+  const reg = createMcpRegistry({ tools, listTools: async () => ({ tools: [ro('connect_lookup')] }), logger: quiet, onChange: () => { throw new Error('boom'); } });
+  assert.equal((await reg.refresh()).ok, true);
+  assert.ok(reg.names.has('connect_lookup'));
+});
+
+test('onChange runs on the first refresh and on changes, not on a no-op refresh', async () => {
+  let v = 1; let seen = 0;
+  const reg = createMcpRegistry({ tools: [], listTools: async () => ({ tools: [ro('connect_lookup', { description: `v${v}` })] }), logger: quiet, onChange: () => { seen++; } });
+  await reg.refresh(); await reg.refresh();
+  assert.equal(seen, 1);
+  v = 2; await reg.refresh();
+  assert.equal(seen, 2);
+});
+
+// ── trust_many outcome ───────────────────────────────────────────────────────
+
+const people = [{ type: 'github', username: 'a' }, { type: 'bluesky', username: 'b.bsky.social' }, { type: 'wallet', id: '0x1' }];
+
+test('trust outcome: all new or already trusted is a success', () => {
+  const o = trustBatchOutcome(people, JSON.stringify({ results: [{ status: 'confirmed', txHash: '0xt' }, { status: 'confirmed', txHash: '0xt' }, { status: 'active', txHash: '0xold' }] }));
+  assert.deepEqual([o.success, o.trusted, o.total], [true, 3, 3]);
+  assert.deepEqual(o.alreadyTrusted, ['wallet:0x1']);
+  assert.deepEqual(o.txHashes, ['0xt', '0xold']);
+});
+
+test('trust outcome: still provisioning is named, and not counted as trusted', () => {
+  const o = trustBatchOutcome(people, { results: [{ status: 'confirmed' }, { status: 'processing' }, { status: 'confirmed' }] });
+  assert.deepEqual([o.success, o.trusted], [false, 2]);
+  assert.deepEqual(o.stillProvisioning, ['bluesky:b.bsky.social']);
+});
+
+test('trust outcome: an error status means nobody; an unreadable answer is never called a failure to resend', () => {
+  const err = trustBatchOutcome(people, '{"httpStatus":400,"message":"signer not enrolled"}');
+  assert.deepEqual([err.success, err.trusted], [false, 0]);
+  assert.match(err.message, /signer not enrolled.*Nobody was trusted/);
+  const odd = trustBatchOutcome(people, '{"ok":true}');
+  assert.equal(odd.success, false);
+  assert.equal(odd.trusted, undefined);
+  assert.match(odd.message, /do not resend/);
 });

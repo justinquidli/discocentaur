@@ -76,15 +76,17 @@ test('selectMcpTools survives a malformed tools/list', () => {
   assert.deepEqual(selectMcpTools([null, {}, { name: '' }]).register, []);
 });
 
-test('the drop recipient enum matches the platforms Connect resolves', () => {
-  // Drifted silently once already: connect_lookup accepted slack while the
-  // hand-written drop schema did not.
-  const platforms = SRC.match(/^      enum: \[([^\]]*)\],$/m)[1]
-    .split(',').map((s) => s.trim().replace(/['"]/g, '')).filter(Boolean);
-
-  for (const p of ['discord', 'email', 'phone', 'twitter', 'telegram', 'farcaster', 'github', 'linkedin', 'slack']) {
-    assert.ok(platforms.includes(p), `RECIPIENT_SCHEMA is missing ${p}`);
-  }
+test('no hand-kept platform list: recipient types come from Connect', () => {
+  // A hand-written list drifted twice: Slack (connect_lookup had it, the drop
+  // schema did not) and Bluesky (Connect added it, the bot never heard). The
+  // bot's own tools now copy their recipient schema from Connect's live tools
+  // (createToolSchemaSync), so no platform enum may be written in bot.js.
+  const enums = [...SRC.matchAll(/enum: \[([^\]]*)\]/g)].map((m) => m[1]);
+  const platformEnum = enums.find((e) => /'(farcaster|github|telegram|bluesky)'/.test(e));
+  assert.equal(platformEnum, undefined, `bot.js hard-codes platforms: [${platformEnum}]`);
+  assert.doesNotMatch(SRC, /Supported identity types:/);
+  assert.match(SRC, /createToolSchemaSync\(\{/);
+  assert.match(SRC, /onChange: toolSchemaSync\.sync/);
 });
 
 test('a keyless call omits the api-key header entirely', async () => {

@@ -667,12 +667,22 @@ request, or switch providers — nothing after the cap was executed.
 
 ## How recipients are resolved
 
-Connect resolves recipients itself. `connect_drop` takes social recipients (email, phone,
-Telegram, Discord, Farcaster, X, GitHub — by numeric id or username) and pays their Ethereum
-address on EVM chains or their Solana address on Solana, creating a wallet for people who don't
-have one yet. linkedin and slack aren't accepted by `connect_drop`: the model looks those up with
-`connect_lookup` and sends to the returned address as `{ "type": "wallet", "id": … }`. The bot
-does not look anyone up before a send.
+Connect resolves recipients itself. `connect_drop` takes social recipients and pays their
+Ethereum address on EVM chains or their Solana address on Solana, creating a wallet for people
+who don't have one yet. Which platforms it accepts, and how each is written, is whatever
+Connect's MCP says today: the bot keeps no list of its own. The bot does not look anyone up
+before a send.
+
+**New Connect features need no bot update.** Every 10 minutes the bot re-reads Connect's tool
+list. Connect's own tools (`connect_drop`, `connect_lookup`, the trust tools, …) are offered to
+the model exactly as Connect describes them. The bot's own tools that end in a Connect call —
+scheduled and conditional drops, watchers, claim links, swap-and-send and `trust_many` — copy
+their recipient types and send options from Connect's live schema at the same moment
+(`createToolSchemaSync` in `connect-mcp.js`), and stored jobs forward every `connect_drop` field
+Connect currently accepts. So a new platform (Bluesky) or send option (`trustFilter`,
+`ignoreFailedRecipients`) reaches a running bot within 10 minutes, without a restart. The model
+reads per-platform rules from Connect's tool descriptions, so don't add platform lists to the
+system prompt; a test fails if `bot.js` hard-codes one.
 
 Mentions reach the model as the recipient `connect_drop` takes —
 `@Guillaume = {"type":"discord","id":"731076204307677226"}` — so it sends by ID. A Discord
