@@ -30,9 +30,13 @@ test('removing or replacing a key ends its shares', () => {
   assert.match(SRC, /deleteUserLlmKey\(message\.author\.id, prov\);\n[\s\S]{0,120}await endKeyShares\(message\.author, prov, 'removed'\)/);
 });
 
-test('share commands are handled in DMs only (inside handleDM)', () => {
+test('share commands: handleDM takes them in DMs, onMessageCreate in server channels', () => {
   assert.match(grab('handleDM'), /content\.trim\(\)\.match\(SHARE_CMD_RE\)/);
-  assert.doesNotMatch(grab('onMessageCreate'), /SHARE_CMD_RE|handleShareCommand/);
+  assert.match(grab('onMessageCreate'), /const shareChannelCmd = message\.guild && message\.content\.trim\(\)\.match\(SHARE_CMD_RE\);/);
+  // After the access gate.
+  const omc = grab('onMessageCreate');
+  assert.ok(omc.indexOf('accessGate.allows') < omc.indexOf('shareChannelCmd'));
+  assert.match(grab('addressesBot'), /SHARE_CMD_RE\.test/);
 });
 
 test('turns on a shared key are logged with the sharer, never the key', () => {
@@ -50,6 +54,7 @@ test('turns on a shared key are logged with the sharer, never the key', () => {
 const ME = '100000000000000001', BOB = '100000000000000002', STRANGER = '100000000000000003', BOT = '100000000000000999', OTHERBOT = '100000000000000998';
 const USERS = { [ME]: 'me', [BOB]: 'bob', [STRANGER]: 'stranger', [BOT]: 'centaur', [OTHERBOT]: 'otherbot' };
 const SECRET = 'sk-ant-me-SECRET-000000000000000000';
+const userObj = (id) => ({ id, username: USERS[id], bot: id === BOT || id === OTHERBOT });
 
 function harness({ allowed = null } = {}) {
   const db = new DatabaseSync(':memory:');
@@ -62,7 +67,7 @@ function harness({ allowed = null } = {}) {
     users: {
       fetch: async (id) => {
         if (!USERS[id]) throw new Error('unknown');
-        return { id, username: USERS[id], bot: id === BOT || id === OTHERBOT, send: async (t) => { dms.push([id, t]); } };
+        return { ...userObj(id), send: async (t) => { dms.push([id, t]); } };
       },
     },
   };
@@ -71,24 +76,40 @@ function harness({ allowed = null } = {}) {
     members: { fetch: async ({ query }) => new Map(Object.entries(USERS).filter(([, n]) => n.startsWith(query)).map(([id, n]) => [id, { id, user: { username: n, bot: false } }])) },
   };
   const logs = [];
-  const fns = build(['shareName', 'resolveShareTarget', 'dmAboutShare', 'endKeyShares', 'handleShareCommand'], ['SHARE_USAGE', 'shareUserCache', 'sharerLabel'], {
-    client, activeGuild, keySharing, accessGate: { allows },
-    console: { log: (l) => logs.push(l), error: () => {} },
-    ...sharingLib,
-  });
-  const replies = [];
-  const say = async (sub, rest = '') => {
-    replies.length = 0;
-    await fns.handleShareCommand({ author: { id: ME, username: 'me' }, reply: async (t) => { replies.push(t); } }, sub, rest);
+  const fns = build(['shareName', 'resolveShareTarget', 'shareTargetFor', 'dmAboutShare', 'endKeyShares', 'shareListText', 'handleShareCommand'],
+    ['SHARE_USAGE', 'shareUserCache', 'sharerLabel'], {
+      client, activeGuild, keySharing, accessGate: { allows },
+      console: { log: (l) => logs.push(l), error: () => {} },
+      ...sharingLib,
+    });
+  // A message from ME: in a DM, or in a server channel with real mentions and
+  // optionally a reply to someone's message.
+  const message = ({ content = '', channel = false, mentions = [], replyTo = null, dmsClosed = false }) => {
+    const replies = [];
+    const m = {
+      author: { id: ME, username: 'me', send: async (t) => { if (dmsClosed) throw new Error('closed'); dms.push([ME, t]); } },
+      content,
+      guild: channel ? { id: 'g1' } : null,
+      mentions: { users: new Map(mentions.map((id) => [id, userObj(id)])) },
+      reference: replyTo ? { messageId: 'm0' } : null,
+      fetchReference: async () => ({ author: userObj(replyTo) }),
+      reply: async (t) => { replies.push(typeof t === 'string' ? t : t.content); },
+      replies,
+    };
+    return m;
+  };
+  const say = async (sub, rest = '', opts = {}) => {
+    const m = message(opts);
+    await fns.handleShareCommand(m, sub, rest);
     await new Promise((r) => setImmediate(r));
-    return replies.join('\n');
+    return m.replies.join('\n');
   };
   return { say, keys, keySharing, dms, logs, fns };
 }
 
-test('!llm-share, !llm-shares, !llm-unshare: by mention, ID or username', async () => {
+test('DM: !llm-share, !llm-shares, !llm-unshare by mention, ID or username', async () => {
   const h = harness();
-  assert.match(await h.say('share', `anthropic <@${BOB}>`), /Shared your anthropic key with @bob/);
+  assert.match(await h.say('share', `anthropic <@${BOB}>`, { mentions: [BOB] }), /Shared your anthropic key with @bob/);
   assert.equal(h.keySharing.resolveKey(BOB, 'anthropic').sharedFrom, ME);
   assert.match(h.dms.at(-1)[1], /@me \(100000000000000001\) shared their anthropic AI key with you/);
   assert.match(await h.say('share', 'anthropic bob'), /Still sharing/);
@@ -100,13 +121,47 @@ test('!llm-share, !llm-shares, !llm-unshare: by mention, ID or username', async 
   assert.match(await h.say('unshare', `anthropic ${BOB}`), /weren't sharing/);
 });
 
+test('channel: !llm-share <provider> @mention shares with the mentioned user and replies briefly', async () => {
+  const h = harness();
+  const out = await h.say('share', `anthropic <@${BOB}>`, { channel: true, mentions: [BOB] });
+  assert.equal(out, `✅ Shared your anthropic key with @bob. Stop any time: \`!llm-unshare anthropic ${BOB}\``);
+  assert.equal(h.keySharing.resolveKey(BOB, 'anthropic').sharedFrom, ME);
+  assert.match(await h.say('unshare', `anthropic <@${BOB}>`, { channel: true, mentions: [BOB] }), /^🗑️ Stopped sharing your anthropic key with @bob\.$/);
+  assert.equal(h.keySharing.resolveKey(BOB, 'anthropic'), null);
+});
+
+test('channel: a reply with !llm-share <provider> shares with the replied-to author', async () => {
+  const h = harness();
+  assert.match(await h.say('share', 'anthropic', { channel: true, replyTo: BOB }), /Shared your anthropic key with @bob/);
+  assert.equal(h.keySharing.resolveKey(BOB, 'anthropic').sharedFrom, ME);
+  // A mention wins over the reply.
+  h.keys.set(`${ME}:gemini`, { apiKey: 'gem-SECRET' });
+  await h.say('share', `gemini <@${STRANGER}>`, { channel: true, replyTo: BOB, mentions: [STRANGER, BOB] });
+  assert.equal(h.keySharing.resolveKey(STRANGER, 'gemini').sharedFrom, ME);
+  assert.equal(h.keySharing.resolveKey(BOB, 'gemini'), null);
+  // Replying to the bot, or to yourself, shares nothing.
+  assert.match(await h.say('share', 'gemini', { channel: true, replyTo: BOT }), /can't share a key with a bot/);
+  assert.match(await h.say('share', 'gemini', { channel: true, replyTo: ME }), /That's you/);
+  // No mention, no reply: how to do it.
+  assert.match(await h.say('share', 'gemini', { channel: true }), /@mention them: `!llm-share gemini @teammate`, or reply to their message/);
+});
+
+test('channel: !llm-shares sends the list by DM, not to the channel', async () => {
+  const h = harness();
+  await h.say('share', `anthropic <@${BOB}>`, { channel: true, mentions: [BOB] });
+  const out = await h.say('shares', '', { channel: true });
+  assert.equal(out, '📬 Sent you a DM with who you share keys with.');
+  assert.match(h.dms.find(([to]) => to === ME)[1], /You share your key with:\n• anthropic: @bob/);
+  assert.match(await h.say('shares', '', { channel: true, dmsClosed: true }), /couldn't DM you/);
+});
+
 test('refused: no key linked, yourself, this bot, another bot, unknown people, providers outside the list', async () => {
   const h = harness();
   assert.match(await h.say('share', `gemini ${BOB}`), /haven't linked a gemini key/);
   assert.match(await h.say('share', `anthropic ${ME}`), /That's you/);
-  assert.match(await h.say('share', `anthropic <@${BOT}>`), /can't share a key with a bot/);
+  assert.match(await h.say('share', `anthropic <@${BOT}>`, { channel: true, mentions: [BOT] }), /can't share a key with a bot/);
   assert.match(await h.say('share', `anthropic ${OTHERBOT}`), /can't share a key with a bot/);
-  assert.match(await h.say('share', 'anthropic nobody_here'), /couldn't find the username nobody_here[\s\S]*user ID/);
+  assert.match(await h.say('share', 'anthropic nobody_here'), /couldn't find the username nobody_here/);
   assert.match(await h.say('share', 'anthropic 100000000000000777'), /can't find a Discord user/);
   assert.match(await h.say('share', 'anthropic Bob Smith'), /can't tell who/);
   for (const p of ['minds', 'bankr', 'connect', 'quidli']) assert.match(await h.say('share', `${p} ${BOB}`), /keys can't be shared/);
@@ -127,13 +182,14 @@ test('removing the key ends the shares and tells the sharee', async () => {
 
 test('private bot: a sharee the allowlist refuses never gets the key, nor a DM about it', async () => {
   const h = harness({ allowed: new Set([ME, BOB]) });
-  await h.say('share', `anthropic ${STRANGER}`);
+  await h.say('share', `anthropic <@${STRANGER}>`, { channel: true, mentions: [STRANGER] });
   assert.equal(h.keySharing.resolveKey(STRANGER, 'anthropic'), null);
   assert.ok(!h.dms.some(([id]) => id === STRANGER));
 });
 
 test('no key material in any reply, DM or log', async () => {
   const h = harness();
-  const out = [await h.say('share', `anthropic ${BOB}`), await h.say('shares'), await h.say('unshare', `anthropic ${BOB}`)];
+  const out = [await h.say('share', `anthropic ${BOB}`), await h.say('shares'), await h.say('shares', '', { channel: true }),
+    await h.say('share', 'anthropic', { channel: true, replyTo: STRANGER }), await h.say('unshare', `anthropic ${BOB}`)];
   for (const s of [...out, ...h.dms.map((d) => d[1]), ...h.logs]) assert.ok(!s.includes('SECRET'), s);
 });

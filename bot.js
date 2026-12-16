@@ -2917,17 +2917,21 @@ function normalizeDmCommand(text) {
 }
 
 // ─── Sharing your own AI key (!llm-share) ─────────────────────────────────────
-// See key-sharing.js. DM only, like the other key commands. No key material is
-// ever shown: only names, IDs and providers.
+// See key-sharing.js. Works in DMs and in server channels (no key is ever
+// typed). The person is picked by a verified Discord ID: an @mention, the
+// author of the message replied to, a user ID, or (in a DM) an exact username
+// in the home server. Never by nickname or display name. No key material is
+// ever shown.
 
-const SHARE_CMD_RE = /^!llm-(share|unshare|shares)(?![-\w])\s*([\s\S]*)$/i;
+const SHARE_CMD_RE = /^(?:<@!?\d+>\s*)?!llm-(share|unshare|shares)(?![-\w])\s*([\s\S]*)$/i;
 
 const SHARE_USAGE =
-  'Share your own AI key with someone on this bot:\n' +
-  '`!llm-share <provider> <who>`\n' +
-  '`!llm-unshare <provider> <who>`\n' +
+  'Share your own AI key with a teammate:\n' +
+  '`!llm-share <provider> @teammate` — here or in a server channel\n' +
+  'Or reply to their message with `!llm-share <provider>`\n' +
+  '`!llm-unshare <provider> @teammate` — stop\n' +
   '`!llm-shares` — who you share with, and who shares with you\n\n' +
-  'Providers: `anthropic`, `openai`, `gemini`, `hermes` (or `nous`), `openrouter`. `<who>` is an @mention, their Discord user ID, or their username in this server.\n' +
+  'Providers: `anthropic`, `openai`, `gemini`, `hermes` (or `nous`), `openrouter`. In a DM, a user ID or their exact username in this server works too.\n' +
   'They spend your credits: set a spending limit on the key with your provider. ' +
   'Removing or replacing the key (`!llm-remove`, `!llm`) stops sharing it. Minds, Bankr and Connect keys can\'t be shared.';
 
@@ -2944,24 +2948,36 @@ async function shareName(userId) {
 
 const sharerLabel = (author) => `@${author.username} (${author.id})`;
 
-// <who> → a Discord user ID: an @mention, a user ID, or a username (not a
-// nickname or display name) of exactly one member of the home server.
+// <who> → a Discord user ID: an @mention (the mentioned user Discord attached
+// to the message), a user ID, or a username (not a nickname or display name)
+// of exactly one member of the home server.
 async function resolveShareTarget(message, who) {
   const s = String(who ?? '').trim();
   const idMatch = s.match(/^<@!?(\d{15,22})>$/) ?? s.match(/^(\d{15,22})$/);
   if (idMatch) {
-    const u = await client.users.fetch(idMatch[1]).catch(() => null);
+    const u = message.mentions?.users?.get(idMatch[1]) ?? await client.users.fetch(idMatch[1]).catch(() => null);
     if (!u) return { error: `I can't find a Discord user with ID ${idMatch[1]}.` };
-    return { id: u.id, isBot: !!u.bot };
+    return { id: u.id, isBot: !!u.bot, username: u.username };
   }
   const m = s.match(/^@?([a-z0-9_.]{2,32})$/i);
-  if (!m) return { error: `I can't tell who "${s}" is. Use an @mention or their Discord user ID.` };
-  if (!activeGuild) return { error: 'I can\'t look up usernames right now. Use their Discord user ID instead (Developer Mode, then right-click them, Copy User ID).' };
+  if (!m) return { error: `I can't tell who "${s}" is. @mention them, or reply to their message with the command.` };
+  if (!activeGuild) return { error: 'I can\'t look up usernames right now. @mention them instead.' };
   const name = m[1].toLowerCase();
   const found = await activeGuild.members.fetch({ query: name, limit: 10 }).catch(() => null);
   const matches = found ? [...found.values()].filter((mem) => mem.user.username.toLowerCase() === name) : [];
-  if (matches.length === 1) return { id: matches[0].id, isBot: !!matches[0].user.bot };
-  return { error: `I couldn't find the username ${m[1]} in ${activeGuild.name}. Use their Discord user ID instead (Developer Mode, then right-click them, Copy User ID).` };
+  if (matches.length === 1) return { id: matches[0].id, isBot: !!matches[0].user.bot, username: matches[0].user.username };
+  return { error: `I couldn't find the username ${m[1]} in ${activeGuild.name}. @mention them instead, or reply to their message with the command.` };
+}
+
+// The person to share with: <who> if given, else (in a server channel) the
+// author of the message this replies to.
+async function shareTargetFor(message, who) {
+  if (who) return resolveShareTarget(message, who);
+  if (message.guild && message.reference?.messageId) {
+    const ref = await message.fetchReference().catch(() => null);
+    if (ref?.author) return { id: ref.author.id, isBot: !!ref.author.bot, username: ref.author.username };
+  }
+  return null;
 }
 
 // Best-effort DM: their DMs may be closed. Nobody the access gate refuses is
@@ -2984,48 +3000,67 @@ async function endKeyShares(author, provider, why) {
     `That has stopped${why === 'replaced' ? ': share the new key again with `!llm-share` if you want to' : ''}.`;
 }
 
+async function shareListText(userId) {
+  const given = keySharing.given(userId);
+  const received = keySharing.received(userId);
+  const names = new Map();
+  for (const id of [...given.map((g) => g.shareeId), ...received.map((r) => r.sharerId)]) {
+    if (!names.has(id)) names.set(id, await shareName(id));
+  }
+  return formatShareList({
+    given, received, nameOf: (id) => names.get(id) ?? id,
+    footer: 'Share: `!llm-share <provider> @teammate`\nStop: `!llm-unshare <provider> <ID or @teammate>`',
+  });
+}
+
+// !llm-share / !llm-unshare / !llm-shares, in a DM or a server channel.
 async function handleShareCommand(message, sub, rest) {
   const me = message.author;
+  const inChannel = !!message.guild;
   if (sub === 'shares') {
-    const given = keySharing.given(me.id);
-    const received = keySharing.received(me.id);
-    const names = new Map();
-    for (const id of [...given.map((g) => g.shareeId), ...received.map((r) => r.sharerId)]) {
-      if (!names.has(id)) names.set(id, await shareName(id));
-    }
-    await message.reply(formatShareList({ given, received, nameOf: (id) => names.get(id) ?? id, cmd: { share: '`!llm-share`', unshare: '`!llm-unshare`' } }));
-    return;
+    const text = await shareListText(me.id);
+    if (!inChannel) return message.reply(text);
+    // The list says who you share with: it goes to your DMs, not the channel.
+    const sent = await me.send(text).then(() => true).catch(() => false);
+    return message.reply(sent ? '📬 Sent you a DM with who you share keys with.' : 'I couldn\'t DM you. Open your DMs to me (or DM me `!llm-shares`) and try again.');
   }
   const { provider, rawProvider, who } = parseShareArgs(rest);
-  if (!rawProvider || !who) return message.reply(SHARE_USAGE);
+  const verb = sub === 'unshare' ? '!llm-unshare' : '!llm-share';
+  if (!rawProvider) return message.reply(inChannel ? `\`${verb} <provider> @teammate\`, or reply to their message with \`${verb} <provider>\`.` : SHARE_USAGE);
   if (!provider) return message.reply(`${rawProvider} keys can't be shared. Use: \`anthropic\`, \`openai\`, \`gemini\`, \`hermes\` or \`openrouter\`.`);
-  const target = await resolveShareTarget(message, who);
-  if (target.error) return message.reply(target.error);
   const shown = shareProviderName(provider);
-  const them = await shareName(target.id);
+  const target = await shareTargetFor(message, who);
+  if (!target) return message.reply(`@mention them: \`${verb} ${shown} @teammate\`${inChannel ? `, or reply to their message with \`${verb} ${shown}\`` : ''}.`);
+  if (target.error) return message.reply(target.error);
+  const them = inChannel && target.username ? `@${target.username}` : await shareName(target.id);
+  // Names in replies are plain text: nobody is pinged by a share.
+  const say = (text) => message.reply({ content: text, allowedMentions: { parse: [], repliedUser: true } });
 
   if (sub === 'unshare') {
     if (!keySharing.unshare({ sharerId: me.id, shareeId: target.id, provider })) {
-      return message.reply(`You weren't sharing your ${shown} key with ${them}. See \`!llm-shares\``);
+      return say(`You weren't sharing your ${shown} key with ${them}. See \`!llm-shares\``);
     }
     console.log(`[llm-share] ${me.id} stopped sharing ${provider} with ${target.id} (unshared)`);
     dmAboutShare(target.id, shareEndedText({ sharerName: sharerLabel(me), provider, why: 'unshared' }));
-    return message.reply(`🗑️ Stopped sharing your ${shown} key with ${them}.`);
+    return say(`🗑️ Stopped sharing your ${shown} key with ${them}.`);
   }
 
   const r = target.isBot ? { ok: false, reason: 'bot' }
     : keySharing.share({ sharerId: me.id, shareeId: target.id, provider, botId: client.user?.id });
   if (!r.ok) {
-    return message.reply({
-      'no-key': `You haven't linked a ${shown} key, so there's nothing to share. Link one with \`!llm ${shown} <key>\` first.`,
+    return say({
+      'no-key': `You haven't linked a ${shown} key, so there's nothing to share. DM me \`!llm ${shown} <key>\` first.`,
       self: 'That\'s you. Your key already works for you.',
       bot: 'You can\'t share a key with a bot.',
       provider: `${rawProvider} keys can't be shared.`,
     }[r.reason]);
   }
-  console.log(`[llm-share] ${me.id} shared ${provider} with ${target.id}`);
+  console.log(`[llm-share] ${me.id} shared ${provider} with ${target.id}${inChannel ? ' (channel)' : ''}`);
   if (!r.renewed) dmAboutShare(target.id, sharedWithYouText({ sharerName: sharerLabel(me), provider }));
-  return message.reply(
+  if (inChannel) {
+    return say(`✅ ${r.renewed ? 'Still sharing' : 'Shared'} your ${shown} key with ${them}. Stop any time: \`!llm-unshare ${shown} ${target.id}\``);
+  }
+  return say(
     `✅ ${r.renewed ? 'Still sharing' : 'Shared'} your ${shown} key with ${them}.\n\n` +
     `When they have no ${shown} key of their own, their chats on ${shown} run on yours and spend your credits. ` +
     'They never see the key. Set a spending limit on it with your provider.\n\n' +
@@ -3183,7 +3218,7 @@ async function handleDM(message) {
         '  Nous Portal proxies 200+ models — see portal.nousresearch.com/info\n\n' +
         'Your key is stored encrypted and used instead of the host key. DM `!llm-remove` to disconnect.\n' +
         'Tip: set a spending limit on the key with your provider.\n\n' +
-        'Share it with someone: `!llm-share <provider> <who>` (see `!llm-shares`).'
+        'Want your team to use it? `!llm-share <provider> @teammate` (see `!llm-shares`).'
       );
       return;
     }
@@ -3207,6 +3242,7 @@ async function handleDM(message) {
       `provider, say "switch to ${provider}" there first — then it'll run on your own credits.\n\n` +
       'DM `!llm-remove` anytime to disconnect. Tip: set a spending limit on this key with your provider, ' +
       'so a leaked key can only cost so much.\n\n' +
+      `Want your team to use it? \`!llm-share ${provider} @teammate\`\n\n` +
       HOST_ACCESS_NOTE + shareNote + DM_KEY_NOTE
     );
     return;
@@ -3246,7 +3282,7 @@ async function handleDM(message) {
       '`!bankr-remove` — remove your Bankr key\n' +
       '`!llm <provider> <api-key>` — bring your own LLM key (anthropic, gemini, openai, openrouter for 100+ models, or hermes)\n' +
       '`!llm-remove` — remove your LLM key\n' +
-      '`!llm-share <provider> <who>` / `!llm-unshare <provider> <who>` — share your own LLM key with someone, or stop\n' +
+      '`!llm-share <provider> @teammate` / `!llm-unshare <provider> @teammate` — share your own LLM key with a teammate, or stop (works in channels too, or as a reply to their message)\n' +
       '`!llm-shares` — who you share LLM keys with, and who shares with you\n' +
       '`!minds <builder-api-key>` — connect your Minds agent (key from https://build.hellominds.ai/console)\n' +
       '`!minds <builder-api-key> <mind-name>` — connect a specific Mind if you have more than one\n' +
@@ -3563,6 +3599,7 @@ function addressesBot(message) {
     || !!parseConfirmCommand(content, botId)
     || GUARD_CMD_RE.test(content.trim())
     || !!parseBalanceCommand(content, botId)
+    || SHARE_CMD_RE.test(content.trim())
     || KEY_IN_CHANNEL_RE.test(content);
 }
 
@@ -3611,6 +3648,15 @@ async function onMessageCreate(message) {
   const balanceCmd = parseBalanceCommand(message.content, message.client.user?.id);
   if (balanceCmd) {
     handleBalance(message, balanceCmd).catch((err) => console.error('[balance] error:', err));
+    return;
+  }
+  // !llm-share / !llm-unshare / !llm-shares in a server channel, mention or
+  // not: no key is ever typed, and the target is a real mention or reply.
+  // (In DMs, handleDM takes them.)
+  const shareChannelCmd = message.guild && message.content.trim().match(SHARE_CMD_RE);
+  if (shareChannelCmd) {
+    handleShareCommand(message, shareChannelCmd[1].toLowerCase(), shareChannelCmd[2])
+      .catch((err) => console.error('[llm-share] error:', err.message));
     return;
   }
   // DMs: handle !connect / !revoke commands

@@ -19,7 +19,7 @@ const grab = (re, what) => {
 const fn = (name) => grab(new RegExp(`^(?:async )?function ${name}\\b[\\s\\S]*?\\n}`, 'm'), name);
 const constant = (name) => grab(new RegExp(`^const ${name} = [\\s\\S]*?;\\n`, 'm'), name);
 
-const DISPATCH_SRC = [constant('KEY_IN_CHANNEL_RE'), constant('GUARD_CMD_RE'),
+const DISPATCH_SRC = [constant('KEY_IN_CHANNEL_RE'), constant('GUARD_CMD_RE'), constant('SHARE_CMD_RE'),
   fn('addressesBot'), fn('refuseStranger'), fn('onMessageCreate')].join('\n');
 const ACCESS_REFUSAL = refusalText({ name: 'DiscoCentaur', url: 'https://github.com/justinquidli/discocentaur#setup', minutes: 10 });
 const BOT_ID = '900';
@@ -37,6 +37,7 @@ function makeBot(allowedRaw, { activeChannels = [] } = {}) {
     handleConfirmCommand: async (_m, c) => { handled.push(`confirm:${c.verb}`); },
     handleBalance: async () => { handled.push('balance'); },
     handleDM: async (m) => { handled.push(`dm:${m.content}`); },
+    handleShareCommand: async (_m, sub) => { handled.push(`share:${sub}`); },
     handleMessage: async () => { handled.push('chat'); },
     checkWatchers: async (m) => { watcherChecks.push(m.content); },
   };
@@ -74,6 +75,10 @@ const PATHS = [
   ...['!connect ' + KEY, '!revoke', `!llm openai ${KEY}`, '!llm-remove openai', `!bankr ${KEY}`, '!bankr-remove',
     `!minds ${KEY}`, '!minds-remove', '!help', '!commands', 'send 5 usdc to @bob']
     .map((c) => [`DM: ${c.split(' ')[0]}`, () => msg(STRANGER, c, { dm: true }), `dm:${c}`]),
+  ['!llm-share in a channel', () => msg(STRANGER, '!llm-share anthropic <@3>'), 'share:share'],
+  ['!llm-unshare in a channel', () => msg(STRANGER, '!llm-unshare anthropic <@3>'), 'share:unshare'],
+  ['!llm-shares in a channel', () => msg(STRANGER, '!llm-shares'), 'share:shares'],
+  ['DM: !llm-share', () => msg(STRANGER, '!llm-share anthropic 3', { dm: true }), 'dm:!llm-share anthropic 3'],
   ['a mention in a channel', () => msg(STRANGER, `<@${BOT_ID}> send 5 usdc to @bob`, { mention: true }), 'chat'],
   ['a reply to the bot', () => msg(STRANGER, 'do it', { replyToBot: true }), 'chat'],
 ];

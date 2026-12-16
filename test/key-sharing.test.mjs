@@ -7,6 +7,7 @@ import { createSecretBox } from '../secrets.js';
 import {
   SHAREABLE_PROVIDERS, shareableProvider, parseShareArgs, relinkEndsShares, sharedKeyLog,
   createKeySharing, formatShareList, sharedWithYouText, shareEndedText, ensureShareTable,
+  hashShareCode, SHARE_LINK_CODE_RE,
 } from '../key-sharing.js';
 
 const ALICE = '111', BOB = '222', CAROL = '333', DAVE = '444', BOT = '999';
@@ -189,7 +190,7 @@ test('key material never appears in the list, the DMs or the log line', () => {
   const names = { [ALICE]: '@alice (111)', [BOB]: '@bob (222)', [CAROL]: '@carol (333)' };
   const text = formatShareList({
     given: sharing.given(ALICE), received: sharing.received(ALICE),
-    nameOf: (id) => names[id], cmd: { share: '/llm_share', unshare: '/llm_unshare' },
+    nameOf: (id) => names[id], footer: 'Share: /llm_share <provider>',
   });
   assert.match(text, /You share your key with:\n• anthropic: @bob \(222\)/);
   assert.match(text, /Shared with you:\n• nous: @carol \(333\)/);
@@ -202,8 +203,8 @@ test('key material never appears in the list, the DMs or the log line', () => {
   for (const s of [text, log, ...dms]) {
     for (const secret of [ALICE_KEY, CAROL_KEY, 'SECRET', 'sk-']) assert.ok(!s.includes(secret), `${secret} leaked in: ${s}`);
   }
-  assert.match(formatShareList({ given: [], received: [], cmd: { share: '!llm-share', unshare: '!llm-unshare' } }),
-    /You don't share any of your keys\.\n\nNobody shares a key with you\.\n\nShare: !llm-share <provider> <who>\nStop: !llm-unshare <provider> <who>/);
+  assert.equal(formatShareList({ given: [], received: [], footer: 'Share: !llm-share <provider> @teammate' }),
+    'You don\'t share any of your keys.\n\nNobody shares a key with you.\n\nShare: !llm-share <provider> @teammate');
 });
 
 test('the table is created safely on an existing database', () => {
@@ -213,4 +214,103 @@ test('the table is created safely on an existing database', () => {
   ensureShareTable(db); // second start: no error, rows kept
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM llm_key_shares').get().n, 1);
   assert.ok(db.prepare('SELECT created_at FROM llm_key_shares').get().created_at > 0);
+});
+
+// ── Share links ──────────────────────────────────────────────────────────────
+
+function linkSetup(opts) {
+  const env = setup(opts);
+  let t = 1000;
+  const codes = ['code_AAAAAAAAAAAAAAAAAAAAAAAA', 'code_BBBBBBBBBBBBBBBBBBBBBBBB', 'code_CCCCCCCCCCCCCCCCCCCCCCCC'];
+  const getOwnKey = (u, p) => {
+    const row = env.db.prepare('SELECT api_key FROM user_llm_keys WHERE user_id = ? AND provider = ?').get(String(u), p);
+    return row ? { apiKey: 'decrypted', model: null } : null;
+  };
+  const sharing = createKeySharing({
+    db: env.db, getOwnKey, allows: (id) => !opts?.allowed || opts.allowed.has(String(id)),
+    now: () => t, newCode: () => codes.shift(),
+  });
+  return { ...env, sharing, advance: (s) => { t += s; } };
+}
+
+test('share link: created for a key you have, accepted once by whoever taps it', () => {
+  const { link, sharing } = linkSetup();
+  link(ALICE, 'anthropic', ALICE_KEY);
+  assert.deepEqual(sharing.createLink({ sharerId: ALICE, provider: 'gemini' }), { ok: false, reason: 'no-key' });
+  assert.deepEqual(sharing.createLink({ sharerId: ALICE, provider: 'minds' }), { ok: false, reason: 'provider' });
+  const l = sharing.createLink({ sharerId: ALICE, provider: 'anthropic' });
+  assert.equal(l.ok, true);
+  assert.equal(l.expiresAt - 1000, 24 * 60 * 60);
+  assert.deepEqual(sharing.redeemLink({ code: l.code, userId: BOB }), { ok: true, sharerId: ALICE, provider: 'anthropic', renewed: false });
+  assert.equal(sharing.resolveKey(BOB, 'anthropic').sharedFrom, ALICE);
+  // Single use: a second tap, by anyone, does nothing.
+  assert.deepEqual(sharing.redeemLink({ code: l.code, userId: CAROL }), { ok: false, reason: 'used' });
+  assert.deepEqual(sharing.redeemLink({ code: l.code, userId: BOB }), { ok: false, reason: 'used' });
+  assert.equal(sharing.resolveKey(CAROL, 'anthropic'), null);
+});
+
+test('share link: only a hash of the code is stored', () => {
+  const { db, link, sharing } = linkSetup();
+  link(ALICE, 'anthropic', ALICE_KEY);
+  const { code } = sharing.createLink({ sharerId: ALICE, provider: 'anthropic' });
+  const rows = db.prepare('SELECT * FROM llm_share_links').all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].code_hash, hashShareCode(code));
+  assert.ok(!JSON.stringify(rows).includes(code));
+  assert.match(rows[0].code_hash, /^[0-9a-f]{64}$/);
+});
+
+test('share link: expired, unknown and malformed codes are refused', () => {
+  const { link, sharing, advance } = linkSetup();
+  link(ALICE, 'anthropic', ALICE_KEY);
+  const { code } = sharing.createLink({ sharerId: ALICE, provider: 'anthropic' });
+  advance(24 * 60 * 60);
+  assert.deepEqual(sharing.redeemLink({ code, userId: BOB }), { ok: false, reason: 'expired' });
+  assert.deepEqual(sharing.redeemLink({ code: 'code_ZZZZZZZZZZZZZZZZZZZZZZZZ', userId: BOB }), { ok: false, reason: 'unknown' });
+  assert.deepEqual(sharing.redeemLink({ code: 'x', userId: BOB }), { ok: false, reason: 'unknown' });
+  assert.deepEqual(sharing.redeemLink({ code: "'; DROP TABLE x; --", userId: BOB }), { ok: false, reason: 'unknown' });
+  assert.equal(sharing.resolveKey(BOB, 'anthropic'), null);
+});
+
+test('share link: the sharer tapping it is refused and does not use it up', () => {
+  const { link, sharing } = linkSetup();
+  link(ALICE, 'anthropic', ALICE_KEY);
+  const { code } = sharing.createLink({ sharerId: ALICE, provider: 'anthropic' });
+  assert.deepEqual(sharing.redeemLink({ code, userId: ALICE }), { ok: false, reason: 'self' });
+  assert.equal(sharing.redeemLink({ code, userId: BOB }).ok, true);
+});
+
+test('share link: refused once the sharer no longer has the key; removing the key cancels open links', () => {
+  const { link, unlink, sharing } = linkSetup();
+  link(ALICE, 'anthropic', ALICE_KEY);
+  const a = sharing.createLink({ sharerId: ALICE, provider: 'anthropic' });
+  unlink(ALICE, 'anthropic');
+  assert.deepEqual(sharing.redeemLink({ code: a.code, userId: BOB }), { ok: false, reason: 'no-key' });
+  link(ALICE, 'anthropic', 'sk-ant-alice-NEW-SECRET');
+  sharing.endShares(ALICE, 'anthropic'); // what the bot does when a key is removed or replaced
+  assert.deepEqual(sharing.redeemLink({ code: a.code, userId: BOB }), { ok: false, reason: 'unknown' });
+  assert.equal(sharing.resolveKey(BOB, 'anthropic'), null);
+});
+
+test('share link: someone the access gate refuses gets nothing, and the link stays unused', () => {
+  const { link, sharing } = linkSetup({ allowed: new Set([ALICE, CAROL]) });
+  link(ALICE, 'anthropic', ALICE_KEY);
+  const { code } = sharing.createLink({ sharerId: ALICE, provider: 'anthropic' });
+  assert.deepEqual(sharing.redeemLink({ code, userId: BOB }), { ok: false, reason: 'not-allowed' });
+  assert.deepEqual(sharing.given(ALICE), []);
+  assert.equal(sharing.redeemLink({ code, userId: CAROL }).ok, true);
+});
+
+test('share link: real codes are random and fit a Telegram /start payload', () => {
+  const { link, db } = setup();
+  link(ALICE, 'anthropic', ALICE_KEY);
+  const sharing = createKeySharing({ db, getOwnKey: () => ({ apiKey: 'k' }) });
+  const a = sharing.createLink({ sharerId: ALICE, provider: 'anthropic' }).code;
+  const b = sharing.createLink({ sharerId: ALICE, provider: 'anthropic' }).code;
+  assert.notEqual(a, b);
+  for (const c of [a, b]) {
+    assert.match(c, SHARE_LINK_CODE_RE);
+    assert.ok(`share_${c}`.length <= 64);
+    assert.ok(c.length >= 22); // 18 random bytes
+  }
 });
