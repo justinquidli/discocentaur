@@ -19,7 +19,7 @@ const grab = (re, what) => {
 const fn = (name) => grab(new RegExp(`^(?:async )?function ${name}\\b[\\s\\S]*?\\n}`, 'm'), name);
 const constant = (name) => grab(new RegExp(`^const ${name} = [\\s\\S]*?;\\n`, 'm'), name);
 
-const DISPATCH_SRC = [constant('KEY_IN_CHANNEL_RE'), constant('GUARD_CMD_RE'), constant('SHARE_CMD_RE'),
+const DISPATCH_SRC = [constant('KEY_IN_CHANNEL_RE'), constant('GUARD_CMD_RE'), constant('SHARE_CMD_RE'), constant('SETUP_CMD_RE'),
   fn('addressesBot'), fn('refuseStranger'), fn('onMessageCreate')].join('\n');
 const ACCESS_REFUSAL = refusalText({ name: 'DiscoCentaur', url: 'https://github.com/justinquidli/discocentaur#setup', minutes: 10 });
 const BOT_ID = '900';
@@ -29,6 +29,7 @@ const STRANGER = '2';
 function makeBot(allowedRaw, { activeChannels = [] } = {}) {
   const handled = [];
   const watcherChecks = [];
+  const pasteChecks = [];
   const gate = createAccessGate({ allowed: parseAllowedUsers(allowedRaw, '') });
   const deps = {
     accessGate: gate, ACCESS_REFUSAL, ACTIVE_CHANNELS: new Set(activeChannels),
@@ -40,10 +41,12 @@ function makeBot(allowedRaw, { activeChannels = [] } = {}) {
     handleShareCommand: async (_m, sub) => { handled.push(`share:${sub}`); },
     handleMessage: async () => { handled.push('chat'); },
     checkWatchers: async (m) => { watcherChecks.push(m.content); },
+    takeSetupPaste: async (m) => { pasteChecks.push(m.content); return false; },
+    offerSetup: async () => { handled.push('setup'); },
   };
   const { onMessageCreate } = new Function(...Object.keys(deps),
     `${DISPATCH_SRC}\nreturn { onMessageCreate };`)(...Object.values(deps));
-  return { onMessageCreate, handled, watcherChecks };
+  return { onMessageCreate, handled, watcherChecks, pasteChecks };
 }
 
 function msg(author, content, { dm = false, mention = false, replyToBot = false, channelId = 'c1' } = {}) {
@@ -78,6 +81,9 @@ const PATHS = [
   ['!llm-share in a channel', () => msg(STRANGER, '!llm-share anthropic <@3>'), 'share:share'],
   ['!llm-unshare in a channel', () => msg(STRANGER, '!llm-unshare anthropic <@3>'), 'share:unshare'],
   ['!llm-shares in a channel', () => msg(STRANGER, '!llm-shares'), 'share:shares'],
+  ['!setup in a channel', () => msg(STRANGER, '!setup'), 'setup'],
+  ['!setup after a mention', () => msg(STRANGER, `<@${BOT_ID}> !setup`, { mention: true }), 'setup'],
+  ['!setup in a DM', () => msg(STRANGER, '!setup', { dm: true }), 'setup'],
   ['DM: !llm-share', () => msg(STRANGER, '!llm-share anthropic 3', { dm: true }), 'dm:!llm-share anthropic 3'],
   ['a mention in a channel', () => msg(STRANGER, `<@${BOT_ID}> send 5 usdc to @bob`, { mention: true }), 'chat'],
   ['a reply to the bot', () => msg(STRANGER, 'do it', { replyToBot: true }), 'chat'],
@@ -85,10 +91,11 @@ const PATHS = [
 
 test('allowlist set: a stranger is refused on every command path, in DMs and channels', async () => {
   for (const [what, make, ran] of PATHS) {
-    const { onMessageCreate, handled } = makeBot(OWNER);
+    const { onMessageCreate, handled, pasteChecks } = makeBot(OWNER);
     const m = make();
     await onMessageCreate(m);
     assert.deepEqual(handled, [], `${what} reached ${ran}`);
+    assert.deepEqual(pasteChecks, [], `${what} reached the setup paste`);
     assert.deepEqual(m.replies, [ACCESS_REFUSAL], `${what} got no refusal`);
   }
   // A key posted in a channel is still deleted.
@@ -155,7 +162,15 @@ test('the gate is the first thing onMessageCreate does, and the only allowlist c
   assert.match(body[2], /if \(!accessGate\.allows\(message\.author\.id\)\) return refuseStranger\(message\);/);
   assert.match(SRC, /^client\.on\(Events\.MessageCreate, onMessageCreate\);$/m);
   assert.equal((SRC.match(/Events\.MessageCreate/g) ?? []).length, 1);
-  assert.doesNotMatch(SRC, /Events\.InteractionCreate|Events\.MessageReaction/, 'a new event handler needs the gate too');
+  assert.doesNotMatch(SRC, /Events\.MessageReaction/, 'a new event handler needs the gate too');
+  // The one other event: setup buttons, which check the gate first.
+  assert.equal((SRC.match(/Events\.InteractionCreate/g) ?? []).length, 1);
+  assert.match(SRC, /^client\.on\(Events\.InteractionCreate, \(i\) => onSetupButton\(i\)/m);
+  const button = fn('onSetupButton');
+  assert.ok(button.indexOf('accessGate.allows(interaction.user.id)') > 0);
+  assert.ok(button.indexOf('accessGate.allows(interaction.user.id)') < button.indexOf('setupFlow.press'));
+  // The setup paste comes right after the gate.
+  assert.match(body[3] + body[4], /takeSetupPaste\(message\)/);
   assert.doesNotMatch(SRC, /not authorized to use this bot/);
   assert.doesNotMatch(SRC, /ALLOWED_USERS\.has\(/);
   assert.match(SRC, /createAccessGate\(\{ allowed: parseAllowedUsers\(DISCORD_ALLOWED_USERS, BOT_OWNER_ID\) \}\)/);

@@ -4,7 +4,7 @@
  * Features:
  * - Claude assistant with per-channel conversation history
  * - Quidli Connect API: lookup wallet addresses for Discord users
- * - Per-user Quidli API keys: DM !connect YOUR_KEY to use your own Smart Send wallet
+ * - Per-user Quidli API keys: DM !connect YOUR_KEY to use your own Connect wallet
  */
 
 import 'dotenv/config';
@@ -49,9 +49,11 @@ import { pickConditionModel, evaluateCondition } from './condition-check.js';
 import { solanaFeeCheck, solanaFailHint, parseBalanceCommand, balanceChain, formatBalance } from './wallet-balance.js';
 import { parseAllowedUsers, refusalText, createAccessGate } from './access-gate.js';
 import {
-  createKeySharing, parseShareArgs, shareProviderName, relinkEndsShares, sharedKeyLog,
+  createKeySharing, SHAREABLE_PROVIDERS, parseShareArgs, shareProviderName, relinkEndsShares, sharedKeyLog,
   formatShareList, sharedWithYouText, shareEndedText,
 } from './key-sharing.js';
+import { createSetupFlow, createAutoPrompt, setupState, handoffText, WELCOME_INTRO } from './onboarding.js';
+import { checkConnect, checkAiKey, checkBankr } from './key-checks.js';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -203,7 +205,7 @@ You are DiscoCentaur, a Discord bot that sends crypto tokens to people using Qui
 - Be concise. One sentence for success, one sentence for failure.
 
 ## Checking balance (connect_drop_balance)
-- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Smart Send wallet.
+- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Connect wallet.
 - Balances come back as balanceInWei with a decimals field — divide before showing a human number, and use the symbol from the response.
 - Before a drop that looks large, or after a drop fails for funding reasons, check the balance and say plainly what's short — the token or the gas.
 - Do NOT check balance before every routine drop; it's an extra call and most drops are fine.
@@ -2518,6 +2520,11 @@ async function handleMessage(message) {
   // Owner check — used for BYOLLM exemption and wallet note below
   const isOwner = BOT_OWNER_ID && message.author.id === BOT_OWNER_ID;
 
+  // ── First time here ──────────────────────────────────────────────────────────
+  // Nothing linked and no AI they can use: the setup checklist (in their DMs),
+  // not the error below. Once a day at most; after that, the error as before.
+  if (await offerSetup(message, { auto: true })) return;
+
   // ── Host-key protection ──────────────────────────────────────────────────────
   // The host's LLM keys are spendable only by the owner or explicitly authorized
   // handles/roles. Everyone else must have their own key FOR THE PROVIDER IN USE —
@@ -2678,9 +2685,9 @@ async function handleMessage(message) {
   const senderName = message.member?.displayName ?? message.author.username;
   const senderApiKey = getUserApiKey(message.author.id);
   const walletNote = senderApiKey
-    ? '[User has a personal Quidli API key connected — drops will use their Smart Send wallet]'
+    ? '[User has a personal Quidli API key connected — drops will use their Connect wallet]'
     : isOwner
-      ? '[User is the bot owner — drops will use the host Smart Send wallet]'
+      ? '[User is the bot owner — drops will use the host Connect wallet]'
       : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me \`!connect <your-api-key>\` to link their Quidli account (get a key at connect.quid.li). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
   const now = new Date();
   const timeContext = `[Current date and time: ${now.toUTCString()} | Local ISO: ${now.toISOString()}]`;
@@ -3086,8 +3093,8 @@ async function handleDM(message) {
     if (!encKey) return refuseUnencrypted(message);
     setUserApiKey(message.author.id, apiKey);
     await message.reply(
-      '✅ Connected! Drops will now use your Smart Send wallet.\n\n' +
-      '⚠️ Your API key only has access to your Smart Send balance — not your main wallet. ' +
+      '✅ Connected! Drops will now use your Connect wallet.\n\n' +
+      '⚠️ Your API key only has access to your Connect wallet balance — not your main wallet. ' +
       'Keep only amounts you\'re comfortable with for sending. DM `!revoke` anytime to disconnect, ' +
       'and you can revoke the key itself at connect.quid.li.\n\n' +
       HOST_ACCESS_NOTE + DM_KEY_NOTE
@@ -3282,7 +3289,8 @@ async function handleDM(message) {
   if (content === '!help' || content === '!commands') {
     await message.reply(
       'Available commands:\n' +
-      '`!connect <your-api-key>` — link your Quidli account so drops use your own Smart Send wallet\n' +
+      '`!setup` — first time? Step-by-step setup: link Connect, an AI and Bankr with buttons\n' +
+      '`!connect <your-api-key>` — link your Quidli account so drops use your own Connect wallet\n' +
       '`!revoke` — remove your stored API key\n' +
       '`!bankr <bankr-api-key>` — link your Bankr wallet for trading (key from https://bankr.bot/api)\n' +
       '`!bankr-remove` — remove your Bankr key\n' +
@@ -3312,6 +3320,150 @@ async function handleDM(message) {
   await handleMessage(message);
 }
 
+// ─── Guided setup (!setup) ────────────────────────────────────────────────────
+// See onboarding.js. A checklist in the DM with a button per missing item;
+// after a tap, the member's next DM is taken as that key: checked with one
+// small real request and stored exactly as !connect, !llm or !bankr would.
+// Discord doesn't let bots delete a user's DM, so the reply asks them to.
+// All of it sits behind the access gate, so nobody it refuses ever sees the
+// checklist or gets a key stored.
+
+const SETUP_CMD_RE = /^(?:<@!?\d+>\s*)?!setup\s*$/i;
+
+const autoSetupPrompt = createAutoPrompt({ db });
+
+// What the checklist shows for this person. member: their home-server member
+// when at hand (host-key roles); fetched otherwise, as for scheduled drops.
+async function setupFacts(userId, username, member = null) {
+  const id = String(userId);
+  const isOwner = !!BOT_OWNER_ID && id === String(BOT_OWNER_ID);
+  const sharedAi = [];
+  for (const p of SHAREABLE_PROVIDERS) {
+    const k = keySharing.sharedKeyFor(id, p);
+    if (k) sharedAi.push({ provider: k.provider, sharerName: await shareName(k.sharedFrom) });
+  }
+  return {
+    connect: getUserApiKey(id) ? 'linked' : (isOwner && QUIDLI_API_KEY ? 'host' : 'missing'),
+    ownAi: SHAREABLE_PROVIDERS.filter((p) => getOwnLlmKeyFor(id, p)),
+    sharedAi,
+    hostAi: Object.values(hostLlmKeys()).some(Boolean) && await hostKeyAllowedFor(id, username ?? null, member),
+    bankr: !!getUserBankrKey(id) || (isOwner && !!BANKR_API_KEY),
+  };
+}
+
+// Can this person chat on this provider without hitting the host-key refusal?
+async function canChatOn(user, provider) {
+  if (getUserLlmKeyFor(user.id, provider)) return true;
+  if (provider === 'anthropic' && getUserLlmKeyFor(user.id, 'openrouter')) return true;
+  return HOST_KEY_PROVIDERS.has(provider) && await hostKeyAllowedFor(user.id, user.username ?? null);
+}
+
+// Stores a key from the guided setup the same way its command does.
+async function saveSetupKey(userId, { kind, provider, key, model }, { author, channelId }) {
+  if (kind === 'connect') {
+    setUserApiKey(userId, key);
+    // First setup: ask once, as !connect does.
+    if (getSendGuard(userId)) return {};
+    claimSendGuardQuestion(userId);
+    return { followUps: [sendGuardPrompt('!')] };
+  }
+  if (kind === 'bankr') {
+    setUserBankrKey(userId, key);
+    console.log(`[bankr] key linked for ${userId}`);
+    return {};
+  }
+  const before = getOwnLlmKeyFor(userId, provider);
+  // Nous: keep the model the check found only when the bot's default is gone.
+  setUserLlmKey(userId, provider, key, provider === 'hermes' && model && model !== NOUS_MODEL ? model : null);
+  let note = relinkEndsShares(before, key) ? await endKeyShares(author, provider, 'replaced') : '';
+  // This DM runs on an AI they can't use: move it to the one they just linked.
+  if (channelId && !(await canChatOn(author, getChannelProvider(channelId)))) {
+    setChannelProvider(channelId, provider);
+    note = `\nThis DM now runs on it. In a server channel, say "switch to ${shareProviderName(provider)}" to use it there.${note}`;
+  }
+  return { note };
+}
+
+const setupFlow = createSetupFlow({
+  platform: 'discord',
+  encKeyEnabled: () => encKey,
+  facts: (userId, c) => setupFacts(userId, c?.author?.username, c?.member),
+  check: {
+    connect: (key) => checkConnect(key),
+    ai: (provider, key) => checkAiKey(provider, key, { anthropic: CLAUDE_MODEL, openai: OPENAI_MODEL, gemini: GEMINI_MODEL, hermes: NOUS_MODEL }),
+    bankr: (key) => checkBankr(key),
+  },
+  save: saveSetupKey,
+});
+
+// Button rows from onboarding.js → Discord buttons. Discord allows 5 rows of
+// 5, so a longer list is packed into rows of 5.
+function dcComponents(rows) {
+  const packed = (rows?.length ?? 0) <= 5 ? (rows ?? []) : rows.flat().reduce((out, b, i) => {
+    if (i % 5 === 0) out.push([]);
+    out.at(-1).push(b);
+    return out;
+  }, []);
+  return packed.map((r) => ({
+    type: 1,
+    components: r.map((b) => ({ type: 2, style: b.id === 'setup:cancel' || b.id === 'setup:show' ? 2 : 1, label: b.label, custom_id: b.id })),
+  }));
+}
+const dcView = (view) => ({ content: view.text, components: dcComponents(view.buttons) });
+
+// The checklist, in the person's DM. From a server channel it goes to their
+// DMs and the channel gets one line, or how to open their DMs if they're
+// closed. auto: only for someone with nothing set up, at most once a day;
+// returns false when nothing was shown.
+async function offerSetup(message, { auto = false } = {}) {
+  const author = message.author;
+  const ctx = { author, member: message.member ?? null };
+  if (auto && !(setupState(await setupFacts(author.id, author.username, ctx.member)).newcomer && autoSetupPrompt.claim(author.id))) return false;
+  const view = dcView(await setupFlow.checklist(author.id, { intro: auto ? WELCOME_INTRO : '' }, ctx));
+  if (!message.guild) {
+    await message.reply(view).catch(() => {});
+    return true;
+  }
+  const sent = await author.send(view).then(() => true).catch(() => false);
+  await message.reply(handoffText({ platform: 'discord', sent })).catch(() => {});
+  return true;
+}
+
+// A DM while the person is waiting to paste a key: that message is the key.
+// Returns true when the message was taken.
+async function takeSetupPaste(message) {
+  if (message.guild || !setupFlow.hasPending(message.author.id)) return false;
+  message.channel?.sendTyping?.().catch(() => {});
+  const out = await setupFlow.receive(message.author.id, message.content, {}, { author: message.author, channelId: message.channelId });
+  if (!out) return false;
+  for (const v of out.views) await message.reply(dcView(v)).catch(() => {});
+  return true;
+}
+
+// Checklist buttons. They only ever appear in the person's own DM.
+async function onSetupButton(interaction) {
+  if (!interaction.isButton?.() || !String(interaction.customId).startsWith('setup:')) return;
+  if (!accessGate.allows(interaction.user.id)) {
+    await interaction.reply({ content: ACCESS_REFUSAL, flags: 64 }).catch(() => {});
+    return;
+  }
+  if (interaction.guildId) {
+    await interaction.reply({ content: 'Setup happens in DMs: send me `!setup` there.', flags: 64 }).catch(() => {});
+    return;
+  }
+  // Acknowledge at once: Discord drops a button reply after 3 seconds, and
+  // the checklist may need a member lookup first.
+  await interaction.deferUpdate().catch(() => {});
+  let view;
+  try {
+    view = await setupFlow.press(interaction.user.id, interaction.customId, { author: interaction.user, channelId: interaction.channelId });
+  } catch (err) {
+    console.error('[setup] button error:', err.message);
+  }
+  if (!view) return;
+  await interaction.editReply(dcView(view)).catch((err) => console.error('[setup] could not update the message:', err.message));
+}
+
 // ─── !balance ──────────────────────────────────────────────────────────────────
 
 async function handleBalance(message, { chain: named }) {
@@ -3337,7 +3489,7 @@ async function handleBalance(message, { chain: named }) {
   try { bal = JSON.parse(await mcpCallTool('connect_drop_balance', { chainId: picked.chain.id }, key)); }
   catch (err) { return message.reply(`⚠️ Couldn't read the balance from Quidli Connect: ${String(err.message).slice(0, 150)}. Try again in a minute.`); }
   if (Number(bal?.httpStatus) >= 400 || !bal?.walletAddress) {
-    return message.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is Smart Send on at https://connect.quid.li?`);
+    return message.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is API access enabled at https://connect.quid.li?`);
   }
   const who = senderApiKey ? 'Your Connect wallet' : 'The bot\'s wallet (your Connect key from setup)';
   await say(formatBalance(bal, picked.chain, { who }));
@@ -3606,6 +3758,7 @@ function addressesBot(message) {
     || GUARD_CMD_RE.test(content.trim())
     || !!parseBalanceCommand(content, botId)
     || SHARE_CMD_RE.test(content.trim())
+    || SETUP_CMD_RE.test(content.trim())
     || KEY_IN_CHANNEL_RE.test(content);
 }
 
@@ -3624,6 +3777,14 @@ async function refuseStranger(message) {
 async function onMessageCreate(message) {
   if (message.author.bot) return;
   if (!accessGate.allows(message.author.id)) return refuseStranger(message);
+  // A key pasted in a DM after a !setup button: stored, never sent to the AI.
+  if (await takeSetupPaste(message).catch((err) => { console.error('[setup] paste error:', err.message); return false; })) return;
+  // !setup works in DMs and channels, mention or not. The checklist always
+  // goes to the DM.
+  if (SETUP_CMD_RE.test(message.content.trim())) {
+    offerSetup(message).catch((err) => console.error('[setup] error:', err.message));
+    return;
+  }
   // !confirm / !cancel work in DMs and in any channel, mention or not. Codes
   // are bound to the requesting user, so nobody else can fire one.
   const confirmCmd = parseConfirmCommand(message.content, message.client.user?.id);
@@ -3689,6 +3850,7 @@ async function onMessageCreate(message) {
 }
 
 client.on(Events.MessageCreate, onMessageCreate);
+client.on(Events.InteractionCreate, (i) => onSetupButton(i).catch((err) => console.error('[setup] button error:', err.message)));
 
 // An 'error' event with no listener throws and takes the process down.
 client.on(Events.Error, (err) => console.error('[discord] client error:', err?.message ?? err));
