@@ -47,6 +47,17 @@ export function newestTag(tags) {
   return best;
 }
 
+/** { tag → commit } from `git ls-remote --tags`, using the peeled commit of annotated tags. Pure. */
+export function parseLsRemoteTags(out) {
+  const tags = new Map();
+  for (const line of String(out ?? '').split('\n')) {
+    const m = line.trim().match(/^([0-9a-f]{40})\s+refs\/tags\/(\S+?)(\^\{\})?$/);
+    if (!m) continue;
+    if (m[3] || !tags.has(m[2])) tags.set(m[2], m[1]);
+  }
+  return tags;
+}
+
 /** Runs a command; never throws. */
 export function runCommand(cmd, args, { cwd, env, timeoutMs = 10 * 60 * 1000 } = {}) {
   return new Promise((resolve) => {
@@ -81,14 +92,24 @@ export async function runUpdate({ dir, run = runCommand, checkOnly = false, now 
   if (dirty) {
     return { code: EXIT.REFUSED, message: `Not updating: these files have local changes, and updating would overwrite them:\n${short(dirty, 600)}\nCommit or undo them, then run npm run update.` };
   }
-  const fetched = await git('fetch', '--quiet', '--tags', '--force', 'origin');
-  if (fetched.code !== 0) return { code: EXIT.FAILED, message: `Could not check for updates (git fetch failed): ${short(fetched.stderr, 200)}` };
-
-  const to = newestTag((await git('tag', '--list', 'v*')).stdout.split('\n'));
+  // Releases come from the remote this branch tracks, and only its tags count: a
+  // checkout can have other remotes (Labr's box keeps DiscoCentaur as `origin`),
+  // and their tags must never be installed here.
+  const branchName = (await git('symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim();
+  const remote = (branchName && (await git('config', `branch.${branchName}.remote`)).stdout.trim()) || 'origin';
+  const listed = await git('ls-remote', '--tags', remote, 'refs/tags/v*');
+  if (listed.code !== 0) return { code: EXIT.FAILED, message: `Could not check for updates (git ls-remote ${remote} failed): ${short(listed.stderr, 200)}` };
+  const remoteTags = parseLsRemoteTags(listed.stdout);
+  const to = newestTag([...remoteTags.keys()]);
   if (!to) return { code: EXIT.CURRENT, message: 'No releases published yet.' };
+  const fetched = await git('fetch', '--quiet', '--force', '--no-tags', remote, `+refs/tags/${to}:refs/tags/${to}`);
+  if (fetched.code !== 0) return { code: EXIT.FAILED, message: `Could not download ${to} (git fetch failed): ${short(fetched.stderr, 200)}` };
 
   const head = (await git('rev-parse', 'HEAD')).stdout.trim();
   const target = (await git('rev-parse', `${to}^{commit}`)).stdout.trim();
+  if (target !== remoteTags.get(to)) {
+    return { code: EXIT.FAILED, message: `Not updating: ${to} here (${target.slice(0, 7)}) doesn't match ${remote}'s ${to} (${String(remoteTags.get(to)).slice(0, 7)}).` };
+  }
   const from = (await git('describe', '--tags', '--always', head)).stdout.trim() || head.slice(0, 7);
   const notes = (await git('for-each-ref', `refs/tags/${to}`, '--format=%(contents:subject)')).stdout.trim();
 
