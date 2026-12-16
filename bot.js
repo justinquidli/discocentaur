@@ -2787,7 +2787,7 @@ async function handleMessage(message) {
       // OpenRouter on their own credits. The host-key gate above lets them through
       // on the OpenRouter key alone, so this must not depend on REQUIRE_USER_LLM_KEY:
       // it did, and with that unset they ran on the host's ANTHROPIC_API_KEY.
-      if (!anthKey && orKey && !mayUseHostKey(message.author.id, message.author.username, message.member)) {
+      if (!anthKey && orKey && (!mayUseHostKey(message.author.id, message.author.username, message.member) || !anthropic)) {
         accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
           baseURL: 'https://openrouter.ai/api/v1',
           model: OPENROUTER_CLAUDE_SLUG,
