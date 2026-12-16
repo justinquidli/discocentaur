@@ -233,7 +233,9 @@ function buildRunTool() {
     db: { prepare: () => ({ run: () => calls.push({ tool: 'db-write' }), all: () => [], get: () => null }) },
     scheduleDropJob: () => {},
     executeConditionalDrop: () => {},
-    anthropic: {}, // the host's Claude client; null when the bot has no ANTHROPIC_API_KEY
+    setLongTimeout: () => {},
+    // The key that checks a conditional drop's condition; null when the sender has none they may use.
+    conditionCheckerFor: async () => ({ provider: 'anthropic', apiKey: 'k', host: false }),
     client: { users: { fetch: async () => null }, channels: { fetch: async () => null } },
     worldGate: { configured: true },
     payoutApprover: {
@@ -284,11 +286,12 @@ for (const [tool, input] of Object.entries(moneyInputs)) {
   });
 }
 
-test('conditional_drop with no host Anthropic key says so and stores nothing', async () => {
-  const { runTool, calls, deps } = buildRunTool();
-  const tool = new Function(...Object.keys(deps), `${runToolSrc}\nreturn runTool;`)(...Object.values({ ...deps, anthropic: null }));
+test('conditional_drop with no model the sender may use is refused and stores nothing', async () => {
+  const { calls, deps } = buildRunTool();
+  const tool = new Function(...Object.keys(deps), `${runToolSrc}\nreturn runTool;`)(...Object.values({ ...deps, conditionCheckerFor: async () => null }));
   const out = JSON.parse(await tool('conditional_drop', moneyInputs.conditional_drop, { senderId: 'u1', senderApiKey: 'k', confirmed: true }));
-  assert.match(out.error, /^Conditional drops need ANTHROPIC_API_KEY on this bot.*Nothing was scheduled\.$/);
+  assert.equal(out.status, 'refused');
+  assert.match(out.error, /^Nothing was scheduled\..*`!llm <provider> <key>`/);
   assert.deepEqual(calls, [], 'nothing stored');
 });
 

@@ -37,12 +37,14 @@ import { appendFileSync } from 'node:fs';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { createAutoUpdater, supervised } from './self-update.js';
+import { setLongTimeout } from './long-timeout.js';
 import { startupProblem, isUnset } from './startup-config.js';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
+import { pickConditionModel, evaluateCondition } from './condition-check.js';
 import { solanaFeeCheck, solanaFailHint, parseBalanceCommand, balanceChain, formatBalance } from './wallet-balance.js';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
@@ -616,7 +618,7 @@ async function executeScheduledDrop(jobId) {
 
 function scheduleDropJob(jobId, executeAt) {
   const delay = Math.max(0, executeAt - Date.now());
-  setTimeout(() => executeScheduledDrop(jobId), delay);
+  setLongTimeout(() => executeScheduledDrop(jobId), delay);
 }
 
 function loadPendingDrops() {
@@ -627,7 +629,7 @@ function loadPendingDrops() {
     const executeAt = job.execute_at * 1000;
     const delay = Math.max(0, executeAt - Date.now());
     if (isConditional) {
-      setTimeout(() => executeConditionalDrop(job.id), delay);
+      setLongTimeout(() => executeConditionalDrop(job.id), delay);
     } else {
       scheduleDropJob(job.id, executeAt);
     }
@@ -677,57 +679,21 @@ async function executeConditionalDrop(jobId) {
   const senderUser = await client.users.fetch(job.sender_id).catch(() => null);
 
   try {
-    // Use Claude to evaluate the condition via web search
-    const evalNow = new Date();
-    const evalMessages = [
-      {
-        role: 'user',
-        content: `You are a condition evaluator. Determine if the following condition is currently true or false.\n\nCurrent date/time: ${evalNow.toUTCString()}\nCondition: "${condition}"\n\nInstructions:\n1. Search the web using specific, targeted queries. Include the current year (${evalNow.getFullYear()}) in queries about events.\n2. After gathering evidence, output ONLY a raw JSON object on a single line — no markdown, no explanation:\n{"result": true} or {"result": false}`,
-      },
-    ];
-
-    const evalTools = [{
-      name: 'web_search',
-      description: 'Search the web for current information',
-      input_schema: {
-        type: 'object',
-        properties: { query: { type: 'string' } },
-        required: ['query'],
-      },
-    }];
-
-    let evalMessages2 = evalMessages;
-    let conditionMet = false;
-
-    for (let i = 0; i < 5; i++) {
-      if (!anthropic) throw new Error('no Anthropic key on this bot to check the condition');
-      const evalRes = await anthropic.messages.create({
-        model: CLAUDE_MODEL,
-        max_tokens: 1024,
-        tools: evalTools,
-        messages: evalMessages2,
-      });
-
-      if (evalRes.stop_reason === 'tool_use') {
-        const toolBlocks = evalRes.content.filter((b) => b.type === 'tool_use');
-        const toolResults = await Promise.all(toolBlocks.map(async (tb) => {
-          const searchResults = await braveSearch(tb.input.query);
-          return { type: 'tool_result', tool_use_id: tb.id, content: JSON.stringify(searchResults) };
-        }));
-        evalMessages2 = [
-          ...evalMessages2,
-          { role: 'assistant', content: evalRes.content },
-          { role: 'user', content: toolResults },
-        ];
-        continue;
+    // Checked on the scheduler's own model, or the host's only if they may use it now.
+    const checker = await conditionCheckerFor(job.sender_id, stored.username, { preferred: stored.provider });
+    if (!checker) {
+      console.log(`[conditional-drop] ${jobId} cancelled: no model for ${job.sender_id}`);
+      if (senderUser) {
+        await senderUser.send(
+          `❌ Conditional drop cancelled: "${condition}"\n` +
+          'I had no AI model to check the condition, so nothing was sent. Conditions are checked on your own AI key: ' +
+          'DM me `!llm <provider> <key>` (anthropic, openai, gemini, openrouter or hermes) and schedule it again.'
+        ).catch(() => {});
       }
-
-      // Parse the final answer
-      const text = evalRes.content.find((b) => b.type === 'text')?.text ?? '';
-      const match = text.match(/\{.*"result"\s*:\s*(true|false).*\}/s);
-      if (match) conditionMet = match[1] === 'true';
-      break;
+      return;
     }
+    console.log(`[conditional-drop] ${jobId} checking on ${checker.provider} (${checker.host ? 'host' : 'own'} key)`);
+    const conditionMet = await evaluateCondition(await conditionClient(checker), condition, { search: braveSearch });
 
     if (!conditionMet) {
       if (senderUser) await senderUser.send(`❌ Condition not met: "${condition}"\nDrop cancelled.`).catch(() => {});
@@ -1436,6 +1402,7 @@ function trackedRunTool(name, input, ctx) {
 async function runTool(name, input, {
   senderId, botId, senderApiKey, senderUser, userText = '', currentChannelId, contextId = null, isPrivateChat = false,
   documentInContext = false, quotesOther = false, confirmed = false, heldNotices = null,
+  senderMember = null, activeProvider = null,
 } = {}) {
   console.log(`[tool] ${name}`, JSON.stringify(input).slice(0, 120));
   if (shutdown.stopping && (MONEY_TOOLS.has(name) || isTrustAction(name))) {
@@ -1732,7 +1699,15 @@ async function runTool(name, input, {
       }
       return JSON.stringify({ error: 'No Quidli API key connected. Sent a DM with setup instructions.' });
     }
-    if (!anthropic) return JSON.stringify({ error: 'Conditional drops need ANTHROPIC_API_KEY on this bot: the condition is checked by Claude. Nothing was scheduled.' });
+    // The condition is checked on the scheduler's own AI key (the host's only
+    // for the owner and people allowed to use it), so they need one now.
+    if (!await conditionCheckerFor(senderId, senderUser?.username ?? null, { member: senderMember, preferred: activeProvider })) {
+      return JSON.stringify({
+        status: 'refused', executed: false,
+        error: 'Nothing was scheduled. The condition is checked on the user\'s own AI key and they have none linked. ' +
+          'Tell them to DM me `!llm <provider> <key>` (anthropic, openai, gemini, openrouter or hermes), then ask again.',
+      });
+    }
     if (input.presenceFilter) await requireHomeMember(senderId, currentChannelId);
     const { condition, checkAt, ...dropParams } = input;
     const checkAtMs = new Date(checkAt).getTime();
@@ -1741,8 +1716,14 @@ async function runTool(name, input, {
     const jobId = crypto.randomUUID();
     // Store type=conditional so the executor knows to evaluate the condition first
     db.prepare('INSERT INTO scheduled_drops (id, sender_id, drop_input, execute_at) VALUES (?, ?, ?, ?)')
-      .run(jobId, senderId, JSON.stringify({ type: 'conditional', condition, dropParams }), executeAt);
-    setTimeout(() => executeConditionalDrop(jobId), Math.max(0, checkAtMs - Date.now()));
+      .run(jobId, senderId, JSON.stringify({
+        type: 'conditional', condition, dropParams,
+        // Who scheduled it and on what, so the check runs on their model and the
+        // host-key gate can be applied again at check time.
+        username: senderUser?.username ?? null,
+        provider: activeProvider ?? null,
+      }), executeAt);
+    setLongTimeout(() => executeConditionalDrop(jobId), Math.max(0, checkAtMs - Date.now()));
     return JSON.stringify({
       success: true,
       jobId,
@@ -1815,9 +1796,9 @@ async function runTool(name, input, {
     const isConditional = stored.type === 'conditional';
     const delay = Math.max(0, checkAtMs - Date.now());
     if (isConditional) {
-      setTimeout(() => executeConditionalDrop(input.jobId), delay);
+      setLongTimeout(() => executeConditionalDrop(input.jobId), delay);
     } else {
-      setTimeout(() => executeScheduledDrop(input.jobId), delay);
+      setLongTimeout(() => executeScheduledDrop(input.jobId), delay);
     }
     return JSON.stringify({
       success: true,
@@ -1895,6 +1876,51 @@ async function getOpenAIClient(userApiKey, baseURL) {
   if (!key) throw new Error('No OpenAI API key available. DM me `!llm openai <key>` to connect your own.');
   const { default: OpenAI } = await import('openai');
   return new OpenAI({ apiKey: key, ...LLM_TIMEOUT, ...(baseURL ? { baseURL } : {}) });
+}
+
+// ─── Conditional drop checker ─────────────────────────────────────────────────
+
+// The host's LLM keys, by provider. Spent only for people mayUseHostKey lets through.
+function hostLlmKeys() {
+  const key = (v) => (isUnset(v) ? null : v);
+  return {
+    anthropic: key(ANTHROPIC_API_KEY),
+    openai: key(OPENAI_API_KEY),
+    gemini: key(GEMINI_API_KEY),
+    hermes: key(NOUS_API_KEY),
+  };
+}
+
+// Whether this person may spend the host's keys right now. A job stored before
+// usernames were saved (username undefined) gets the ID-only check. Roles need
+// the member, fetched from the home server when not at hand; no member, no role.
+async function hostKeyAllowedFor(userId, username, member = null) {
+  if (username === undefined) return mayUseHostKey(userId);
+  if (!member && HOST_KEY_ROLES.size > 0 && activeGuild) {
+    member = await activeGuild.members.fetch(String(userId)).catch(() => null);
+  }
+  return mayUseHostKey(userId, username, member);
+}
+
+// The key a conditional drop's condition is checked with: the scheduler's own,
+// or the host's only if they may use it. null when there is none.
+async function conditionCheckerFor(userId, username, { member = null, preferred = null } = {}) {
+  return pickConditionModel({
+    ownKey: (p) => getUserLlmKeyFor(String(userId), p),
+    hostKeys: hostLlmKeys(),
+    allowed: await hostKeyAllowedFor(userId, username, member),
+    preferred,
+    defaultProvider: DEFAULT_LLM_PROVIDER,
+  });
+}
+
+async function conditionClient({ provider, apiKey, model }) {
+  if (provider === 'anthropic') return { kind: 'anthropic', client: new Anthropic({ apiKey, ...LLM_TIMEOUT }), model: model || CLAUDE_MODEL };
+  if (provider === 'gemini') return { kind: 'gemini', client: await getGeminiClient(apiKey), model: model || GEMINI_MODEL };
+  if (provider === 'openai') return { kind: 'openai', client: await getOpenAIClient(apiKey), model: model || OPENAI_MODEL };
+  if (provider === 'openrouter') return { kind: 'openai', client: await getOpenAIClient(apiKey, 'https://openrouter.ai/api/v1'), model: model || 'openai/gpt-4o' };
+  if (provider === 'hermes') return { kind: 'openai', client: await getOpenAIClient(apiKey, NOUS_API_BASE_URL), model: model || NOUS_MODEL };
+  throw new Error(`No condition checker for ${provider}`);
 }
 
 // ─── Tool format converters ───────────────────────────────────────────────────
@@ -2679,6 +2705,8 @@ async function handleMessage(message) {
     documentInContext,
     quotesOther: !!replyContext,
     heldNotices,
+    senderMember: message.member,
+    activeProvider: provider,
   };
 
   let accumulated = '';
@@ -3155,6 +3183,7 @@ async function handleConfirmCommand(message, { verb, code }) {
       botId: message.client.user.id,
       senderApiKey: getUserApiKey(senderId),
       senderUser: message.author,
+      senderMember: message.member,
       currentChannelId: action.channelId,
       confirmed: true,
     });
@@ -3311,7 +3340,7 @@ client.once(Events.ClientReady, (c) => {
   mcpCallTool('connect_get_chains', {}, QUIDLI_API_KEY)
     .then((out) => { const w = defaultChainWarning(DEFAULT_CHAIN_INFO, JSON.parse(out)?.chains); if (w) console.warn(`⚠️  ${w}`); })
     .catch(() => {});
-  if (!anthropic) console.log('   Claude: no ANTHROPIC_API_KEY (users can link their own with !llm anthropic <key>; conditional drops are off)');
+  if (!anthropic) console.log('   Claude: no ANTHROPIC_API_KEY (users can link their own with !llm anthropic <key>)');
   if (GEMINI_API_KEY) console.log(`   Gemini: ${GEMINI_MODEL} ✓`);
   if (OPENAI_API_KEY) console.log(`   OpenAI: ${OPENAI_MODEL} ✓`);
   if (NOUS_API_KEY) console.log(`   Hermes: ${NOUS_MODEL} ✓ (via Nous Portal — 200+ models, per-user override with !llm hermes <key> <model>)`);
