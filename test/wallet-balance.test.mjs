@@ -89,7 +89,7 @@ test('!balance on Solana: SOL first, tokens by symbol, zero balances hidden, fee
   ]);
   const out = formatBalance(bal, CHAINS.solana);
   const lines = out.split('\n');
-  assert.match(lines[0], /Your Connect wallet on Solana.*SoLwallet1111/);
+  assert.match(lines[0], /Your Agent wallet on Solana.*SoLwallet1111/);
   assert.equal(lines[1], '• 0.045576 SOL');
   assert.equal(lines[2], '• 672373.2473 Bonk');
   assert.equal(lines[3], '• 1.830694 USDC');

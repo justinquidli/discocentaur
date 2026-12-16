@@ -298,7 +298,9 @@ async function main() {
 
   // 3. Connect
   console.log(`\n${b('3/4 Quidli Connect')}`);
-  console.log('  Sign in at https://connect.quid.li and tap Enable API access to get your key.\n');
+  console.log('  1. Go to https://connect.quidli.xyz/payouts and tap Enable API access to get your key.');
+  console.log('  2. Turn on Enable payouts.');
+  console.log('  3. Add tokens and gas to your Agent wallet.\n');
   let chain = CHAINS.base;
   for (;;) {
     v.QUIDLI_API_KEY = await askSecret('  Connect API key', existing.get('QUIDLI_API_KEY'));
@@ -319,10 +321,10 @@ async function main() {
     if (findChain(existing.get('DEFAULT_CHAIN'))?.id !== chain.id) v.DEFAULT_CHAIN = picked.slug;
 
     const r = chain.sponsored ? me : await checkConnect(v.QUIDLI_API_KEY, fetch, chain);
-    if (!r.smartSendWallet) { bad('API access looks off. Enable it at https://connect.quid.li before the bot sends anything.'); break; }
-    if (chain.sponsored) ok(`Sends come from ${r.smartSendWallet}. Fund it with what you'll send (gas is sponsored on Base).`);
+    if (!r.smartSendWallet) { bad('Payouts look off. Turn on Enable payouts at https://connect.quidli.xyz/payouts before the bot sends anything.'); break; }
+    if (chain.sponsored) ok(`Sends come from your Agent wallet, ${r.smartSendWallet}. Add the tokens you'll send (gas is sponsored on Base).`);
     else {
-      ok(`Sends come from ${r.smartSendWallet} on ${chain.name}. Fund it with what you'll send.`);
+      ok(`Sends come from your Agent wallet, ${r.smartSendWallet}, on ${chain.name}. Add the tokens you'll send, plus ${chain.native} for gas.`);
       if (r.lowGas) bad(chain.id === CHAINS.solana.id
         ? 'It has under 0.01 SOL. Add some: each send costs a small fee, and paying someone a token for the first time costs about 0.002 SOL.'
         : `It has no ${chain.native}. ${gasNote(chain)}`);

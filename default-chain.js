@@ -52,8 +52,8 @@ export function defaultChainWarning(chain, connectChains) {
 export function gasNote(chain) {
   if (chain.sponsored) return `Gas on ${chain.name} is sponsored, so the sender needs no ${chain.native}.`;
   if (chain.nativeIsUsdc) return `On ${chain.name} gas is paid in USDC, so keep a little extra USDC in the wallet.`;
-  if (chain.id === SOLANA_CHAIN_ID) return 'On Solana the sender pays a small network fee in SOL, so their Connect wallet needs a little SOL as well as the token.';
-  return `On ${chain.name} the sender pays gas in ${chain.native}, so their Connect wallet needs some ${chain.native} as well as the token.`;
+  if (chain.id === SOLANA_CHAIN_ID) return 'On Solana the sender pays a small network fee in SOL, so their Agent wallet needs a little SOL as well as the token.';
+  return `On ${chain.name} the sender pays gas in ${chain.native}, so their Agent wallet needs some ${chain.native} as well as the token.`;
 }
 
 // Appended to the system prompt. It comes last, so it wins over any

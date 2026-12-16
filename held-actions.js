@@ -163,13 +163,13 @@ export function describeHeldAction({ code, tool, input, reason = 'document' }) {
     const fromBankr = String(input.source ?? 'connect').toLowerCase() === 'bankr';
     lines.push(`**Swap via Bankr** on ${input.chain ?? 'base'}: sell ${input.sellAmount} of ${input.sellToken} for ${input.buyToken}`);
     lines.push(fromBankr
-      ? 'Uses funds already in your Bankr wallet; the result is sent to your Connect wallet.'
-      : 'Moves the sell amount from your Connect wallet to your Bankr wallet, swaps, and sends the result back to Connect.');
+      ? 'Uses funds already in your Bankr wallet; the result is sent to your Agent wallet.'
+      : 'Moves the sell amount from your Agent wallet to your Bankr wallet, swaps, and sends the result back to Connect.');
     lines.push(recipients.length
       ? (input.sendAll === true
         ? `Then sends EVERYTHING the swap returns, split evenly between ${recipients.length} recipient${recipients.length === 1 ? '' : 's'} → ${shownRecipients}`
         : `Then sends ${input.amountPerRecipient ?? '(no amount given — will be refused)'} each to ${recipients.length} recipient${recipients.length === 1 ? '' : 's'} → ${shownRecipients}`)
-      : 'No recipients — the tokens stay in your Connect wallet.');
+      : 'No recipients, so the tokens stay in your Agent wallet.');
   } else if (tool === 'bankr_agent') {
     lines.push(`**Bankr agent** request (runs against your Bankr wallet — it may trade or transfer):`);
     lines.push(`“${String(input.prompt ?? '').slice(0, 500)}”`);
@@ -186,21 +186,21 @@ export function describeHeldAction({ code, tool, input, reason = 'document' }) {
   } else if (tool === 'create_watcher') {
     lines.push(`**Watcher** on ${chain}: ${amount} to each of the first ${input.maxWinners ?? 1} people to type “${String(input.triggerPhrase ?? '').slice(0, 100)}”`);
   } else if (tool === 'payout') {
-    lines.push(`**Pay out round \`${String(input.label ?? '?').slice(0, 64)}\`** from the Quidli Connect wallet, after World ID approval.`);
+    lines.push(`**Pay out round \`${String(input.label ?? '?').slice(0, 64)}\`** from the Quidli Agent wallet, after World ID approval.`);
     // Printed by the bot, read from the round file — so what is approved is the
     // actual split, whatever the model said or left out.
     if (input.summary) lines.push('```\n' + String(input.summary).slice(0, 1200) + '\n```');
     lines.push('These amounts come from the saved round, not from this conversation.');
   } else if (tool === 'connect_trust_create') {
     const to = Array.isArray(input.to) ? input.to : [input.to];
-    lines.push(`**Trust attestation** on Base, signed by your Connect wallet: trust ${to.slice(0, 15).map(describeRecipient).join(', ')}${to.length > 15 ? ` and ${to.length - 15} more` : ''} at level ${Number(input.level)}/100`);
+    lines.push(`**Trust attestation** on Base, signed by your Agent wallet: trust ${to.slice(0, 15).map(describeRecipient).join(', ')}${to.length > 15 ? ` and ${to.length - 15} more` : ''} at level ${Number(input.level)}/100`);
     lines.push(`Context: ${input.context ? `“${String(input.context).slice(0, 64)}”` : 'none'} · Expires: ${input.expiresIn ? `in ${Math.round(Number(input.expiresIn) / 3600)} h` : 'never'}`);
   } else if (tool === 'connect_trust_revoke') {
-    lines.push(`**Revoke trust** on Base, signed by your Connect wallet: ${describeRecipient(input.to)}`);
+    lines.push(`**Revoke trust** on Base, signed by your Agent wallet: ${describeRecipient(input.to)}`);
     lines.push(input.context ? `Only context “${String(input.context).slice(0, 64)}”` : 'Every context you trust them in');
   } else if (tool === TRUST_BATCH_TOOL) {
     const ts = Array.isArray(input.targets) ? input.targets : [];
-    lines.push(`**Trust ${ts.length} ${ts.length === 1 ? 'person' : 'people'}** on Base, signed by your Connect wallet, at level ${Number(input.level)}/100:`);
+    lines.push(`**Trust ${ts.length} ${ts.length === 1 ? 'person' : 'people'}** on Base, signed by your Agent wallet, at level ${Number(input.level)}/100:`);
     lines.push(`→ ${ts.map(describeRecipient).join(', ') || '(none)'}`);
     lines.push(`Context: ${input.context ? `“${String(input.context).slice(0, 64)}”` : 'none'} · Expires: ${input.expiresIn ? `in ${Math.round(Number(input.expiresIn) / 3600)} h` : 'never'}`);
     lines.push(`One attestation per person, each a transaction paid in ETH on Base. Anyone you already trust exactly this way is returned without a new transaction.`);

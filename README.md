@@ -3,7 +3,7 @@
 > **Running your own copy?** Update once by hand (`git pull && npm ci`, then restart). From then on
 > the bot installs new releases itself and tells you when it has: see [Updating](#updating).
 
-A Claude-powered Discord bot with [Quidli Connect](https://connect.quid.li) integration. Ask it in plain English to look up wallets, check reputation scores, and send tokens — all without anyone needing to share a wallet address.
+A Claude-powered Discord bot with [Quidli Connect](https://connect.quidli.xyz) integration. Ask it in plain English to look up wallets, check reputation scores, and send tokens — all without anyone needing to share a wallet address.
 
 ## Your own copy, your own keys
 
@@ -16,8 +16,8 @@ This repo is the code, not a hosted service. Every copy someone runs is a separa
 
 ## What it can do
 
-- **Send tokens** — drop USDC or other tokens to individuals or entire Discord roles from your Quidli Connect wallet
-- **Swap, then send** — "swap 5 USDC to DEGEN and send 500 to @alice": the bot moves the sell amount from your Connect wallet to your [Bankr](https://bankr.bot) wallet, swaps, brings the result back, and sends the exact amount you asked for ([details](#bankr--swaps-and-market-data))
+- **Send tokens** — drop USDC or other tokens to individuals or entire Discord roles from your Quidli Agent wallet
+- **Swap, then send** — "swap 5 USDC to DEGEN and send 500 to @alice": the bot moves the sell amount from your Agent wallet to your [Bankr](https://bankr.bot) wallet, swaps, brings the result back, and sends the exact amount you asked for ([details](#bankr--swaps-and-market-data))
 - **Market questions** — token prices, contract addresses and your Bankr wallet balance, via Bankr
 - **Pay invoices from a PDF** — drop an invoice in chat; the bot reads it and prepares the payment to the vendor's email or social handle, held until you `!confirm` ([details](#pdf-attachments))
 - **Multi-chain** — Base by default, the only chain with sponsored gas (set `DEFAULT_CHAIN` to any chain Connect sends on, e.g. `solana` or `arbitrum`), or any chain Connect offers for drops; the bot reads that list from Connect rather than keeping its own (on 2026-11-27: Ethereum, Optimism, Polygon, Arbitrum, Avalanche, World Chain, Celo, Monad, Robinhood Chain, Arc and Solana). Explorer links follow the chain
@@ -26,7 +26,7 @@ This repo is the code, not a hosted service. Every copy someone runs is a separa
 - **Check reputation scores** — get a composite web3 reputation score (Neynar, Lens, Ethos) for any user by social identity
 - **Check who you trust** — reply to someone and ask "is this my co-founder?"; the bot checks your onchain trust graph by their account ID, not their display name ([details](#replying-to-a-message))
 - **Send guardrail** — you choose whether sends wait for `!confirm`: never, always, or when you're replying to someone ([details](#send-guardrail))
-- **Check your balance** — native and ERC-20 balances for your Connect wallet, so the bot can tell you what's short before a drop fails. Which tokens show up is Connect's call; a token it doesn't report reads as zero. In a server channel it only says whether you can cover a send; ask in a DM for the amounts
+- **Check your balance** — native and ERC-20 balances for your Agent wallet, so the bot can tell you what's short before a drop fails. Which tokens show up is Connect's call; a token it doesn't report reads as zero. In a server channel it only says whether you can cover a send; ask in a DM for the amounts
 - **Schedule drops** — send tokens at a future time, surviving bot restarts
 - **Presence-based drops** — target only online/idle/dnd members at execution time, not when scheduled
 - **Conditional drops** — "if BTC is above $100k, send everyone 1 USDC" — evaluated automatically using real-time web search
@@ -71,7 +71,7 @@ The LLM decides when to call tools based on natural language. No commands needed
 - Node.js 22+ (uses built-in `node:sqlite`)
 - A Discord bot application
 - One AI key: Anthropic, OpenAI, Gemini or Nous Portal. `DEFAULT_LLM_PROVIDER` picks which one the bot runs on. Anthropic is recommended; a free [Nous Portal](https://portal.nousresearch.com) account unlocks tool-calling models at no cost
-- A Quidli Connect API key (from [connect.quid.li](https://connect.quid.li))
+- A Quidli Connect API key (from [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts))
 - *(Optional)* Brave Search API key for web search and conditional drops
 - *(Optional)* More AI keys, to switch providers per channel
 
@@ -126,7 +126,7 @@ cp .env.example .env
 | `DEFAULT_LLM_PROVIDER` | — | The AI the bot runs on: `anthropic` (default), `openai`, `gemini` or `hermes` (Nous Portal). Users can switch per channel |
 | AI key | ✅ | One key, for `DEFAULT_LLM_PROVIDER`: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `NOUS_API_KEY`. The bot won't start without it. Add more to switch providers |
 | `ANTHROPIC_API_KEY` | — | From [console.anthropic.com](https://console.anthropic.com). Required if the provider is `anthropic` |
-| `QUIDLI_API_KEY` | ✅ | API key from [connect.quid.li](https://connect.quid.li) |
+| `QUIDLI_API_KEY` | ✅ | API key from [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts) (tap **Enable API access**) |
 | `MASTER_ENCRYPTION_KEY` | ✅ | A random secret you generate (not a Quidli key): 64 hex chars that encrypt the keys your users link. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Without it the bot runs, but users can't link keys. Back it up — see [Securing your bot](#securing-your-bot) |
 | `BOT_OWNER_ID` | ✅* | Your Discord user ID. Grants you the host Quidli wallet without `!connect`, **and** is the only account that can use the host's LLM keys by default. Leave it unset and nobody can — every user must bring their own key. |
 | `BANKR_API_KEY` | — | Your own [Bankr](https://bankr.bot/api) key, used only by `BOT_OWNER_ID`. Everyone else links their own with `!bankr <key>`. Needed for swaps and market questions; the bot runs without it, minus those ([details](#bankr--swaps-and-market-data)) |
@@ -146,11 +146,13 @@ cp .env.example .env
 | `HOME_GUILD_ID` | — | The server ID whose members the bot serves (member lists, presence, message search). Optional when the bot is in one server. `npm run setup` sets it ([Securing your bot](#securing-your-bot)) |
 | `SYSTEM_PROMPT` | — | Override the default system prompt |
 
-### 3. Enable API access and fund your Connect wallet
+### 3. Set up Payouts on Connect
 
-1. Log in at [connect.quid.li](https://connect.quid.li)
-2. Tap **Enable API access** and copy your key
-3. Fund your Connect wallet with the tokens you will send. Gas is sponsored on Base; on other chains keep some of the chain's gas token there too
+1. Go to [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts) and tap **Enable API access** to get your key.
+2. Turn on **Enable payouts**. This lets your API key send from your Agent wallet.
+3. Add tokens and gas to your **Agent wallet**. Gas is sponsored on Base; on other chains keep some of the chain's gas token there too.
+
+On a chain without payouts support, set a delegation under **Spending caps** instead. To write trust attestations, also turn on **Enable trust attestations** and keep some ETH on Base for gas.
 
 ### 4. Install and run
 
@@ -273,7 +275,7 @@ In a DM they get it every time. In a server they get it only when they speak to 
 **If the machine or `.env` may be compromised**
 1. Stop the bot: `pm2 stop claudetaur`.
 2. Replace your own keys in `.env`: the bot token, `QUIDLI_API_KEY`, `BANKR_API_KEY` and any LLM keys.
-3. Tell your users to revoke the keys they linked and make new ones: Quidli at connect.quid.li, Bankr at bankr.bot/api, LLM keys with their provider.
+3. Tell your users to revoke the keys they linked and make new ones: Quidli at connect.quidli.xyz, Bankr at bankr.bot/api, LLM keys with their provider.
 4. Generate a new `MASTER_ENCRYPTION_KEY`. Keys stored under the old one become unreadable, so users link their new keys again.
 5. Start the bot again.
 
@@ -320,7 +322,7 @@ Sharing doesn't open a private bot: if `DISCORD_ALLOWED_USERS` is set, the other
 
 **First time? Send `!setup`** (in a DM, or in a channel and it DMs you). The bot shows what's linked and gives each missing item a button: Connect (needed to send), an AI (Anthropic, OpenAI, Gemini, Nous Portal with its free tier, or OpenRouter), and Bankr (optional, for swaps). Tap one, and it says where to get the key; paste the key into the DM. The bot checks it with one small request and stores it encrypted, the same as the commands below. Discord doesn't let bots delete your DMs, so delete the message with the key yourself. It waits 10 minutes for the key, and Cancel stops it. Someone who messages the bot with nothing set up gets the checklist on their own, at most once a day. If your DMs are closed, the bot says how to open them.
 
-The commands still work. Users can link their own Quidli account so drops use their Connect wallet:
+The commands still work. Users can link their own Quidli account so drops use their Agent wallet:
 
 ```
 DM @DiscoCentaur: !connect <your-api-key>
@@ -330,9 +332,9 @@ DM @DiscoCentaur: !bankr                    — check whether a Bankr key is lin
 DM @DiscoCentaur: !bankr-remove
 ```
 
-Get a key at [connect.quid.li](https://connect.quid.li). Keys are stored encrypted with AES-256-GCM.
+Get a key at [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts) (tap **Enable API access**). Keys are stored encrypted with AES-256-GCM.
 
-`!balance` (in a DM or any channel) DMs you what your Connect wallet holds on the default chain; `!balance solana` for another chain. On Solana it also says whether there's enough SOL for fees: keep about 0.01 SOL, since each send costs a tiny fee and paying someone a token for the first time costs about 0.002 SOL. A Solana send with no SOL for the fee is stopped before it reaches Connect, and a low balance gets a heads-up.
+`!balance` (in a DM or any channel) DMs you what your Agent wallet holds on the default chain; `!balance solana` for another chain. On Solana it also says whether there's enough SOL for fees: keep about 0.01 SOL, since each send costs a tiny fee and paying someone a token for the first time costs about 0.002 SOL. A Solana send with no SOL for the fee is stopped before it reaches Connect, and a low balance gets a heads-up.
 
 The host's own `QUIDLI_API_KEY` pays only for `BOT_OWNER_ID`. Startup prints `Owner: @name`; if that isn't the account you post from, fix `BOT_OWNER_ID` rather than making a new Connect key.
 
@@ -395,7 +397,7 @@ MCP 0.5.8 that was nine tools (the trust tools below came later):
 | `connect_scores_by_account` | single account |
 | `connect_scores_by_username` | single Connect username |
 | `connect_me` | the key owner's own profile — output is redacted, see below |
-| `connect_drop_balance` | Connect wallet balances |
+| `connect_drop_balance` | Agent wallet balances |
 | `connect_get_chains` | which chains support which features |
 | `connect_get_price` | x402 list prices |
 
@@ -432,7 +434,7 @@ adds stays withheld until someone deliberately adds it to that set.
 
 **Trusting a group.** Asking for several people one by one would mean one `!confirm` per person. The bot's own `trust_many`
 tool holds the whole list (up to 25) behind **one** `!confirm`, then sends it to `connect_trust_create`
-in a single call: one transaction on Base, paid in ETH by your Connect wallet. The member list comes from `discord_get_role_members` for a role`.
+in a single call: one transaction on Base, paid in ETH by your Agent wallet. The member list comes from `discord_get_role_members` for a role`.
 The reply says who was newly trusted, who already was, and whose wallet Connect is still setting up (ask again in a minute for them). Logic in `held-actions.js` (`validateTrustBatch`); tests in
 `test/pdf.test.mjs`.
 
@@ -648,7 +650,7 @@ so that repo must be checked out next to this one (or at `PAYOUT_DIR`) with its 
 3. **Approve with World ID.** The bot DMs the owner the split plus a World ID link and code. Nothing
    is paid until that approval is validated (see below). `!confirm` does not work for payouts.
    Execution reads everything (repo, token, every amount) from the round file and pays from the
-   Quidli Connect wallet, then comments on the PRs.
+   Quidli Agent wallet, then comments on the PRs.
 
 Guards:
 
@@ -788,7 +790,7 @@ request, or switch providers — nothing after the cap was executed.
 
 **Role lookups return wrong members:** Use the Discord role picker (type `@` and select from the dropdown) rather than typing the role name as plain text.
 
-**Drop returns 400:** Make sure API access is enabled and your Connect wallet is funded at [connect.quid.li](https://connect.quid.li).
+**Drop returns 400:** At [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts), make sure **Enable payouts** is on and your Agent wallet has the tokens and gas.
 
 **Lookup, score or balance says a key is needed:** the person asking must link their own key with `!connect <key>` in a DM. The host key (`QUIDLI_API_KEY`) only covers `BOT_OWNER_ID`. If *nobody* gets Connect tools, check `QUIDLI_API_KEY` is set in `.env`: the bot registers Connect's MCP tools only when it has a host key.
 
@@ -835,7 +837,7 @@ Without a linked key, both tools refuse and nothing else about the bot changes.
 - Each user links their own key: DM `!bankr <key>` (`!bankr` alone reports whether one is linked) (create it at bankr.bot/api with Agent API on, Read Only off). `!bankr-remove` unlinks. Keys are stored encrypted like Quidli keys.
 - The owner can set `BANKR_API_KEY` in `.env` as a host key; only `BOT_OWNER_ID` uses it.
 - Paying people still goes through Quidli Connect by default — Bankr can only pay existing Bankr users.
-- `bankr_swap_and_drop` handles every swap. By default it sends the sell amount from the user's Connect wallet to their Bankr wallet, swaps there (Wallet API, not the chat agent), sends exactly the received amount back to Connect, then optionally sends recipients an exact `amountPerRecipient` (existing Connect balance counts; the rest stays in Connect) — or everything, only with an explicit `sendAll`. A fixed amount the swap can't cover is refused before anything moves. `source: "bankr"` swaps funds already in Bankr. It stops before moving anything if the Bankr wallet has no gas (`MIN_BANKR_GAS` in `bankr.js`) and tells the user how much to add. Needs both keys (`!connect` for Quidli, `!bankr` for Bankr); the Bankr key needs **Wallet API enabled**. Any failed or uncertain step stops the chain and reports where the funds are; nothing is retried automatically.
+- `bankr_swap_and_drop` handles every swap. By default it sends the sell amount from the user's Agent wallet to their Bankr wallet, swaps there (Wallet API, not the chat agent), sends exactly the received amount back to Connect, then optionally sends recipients an exact `amountPerRecipient` (existing Connect balance counts; the rest stays in Connect) — or everything, only with an explicit `sendAll`. A fixed amount the swap can't cover is refused before anything moves. `source: "bankr"` swaps funds already in Bankr. It stops before moving anything if the Bankr wallet has no gas (`MIN_BANKR_GAS` in `bankr.js`) and tells the user how much to add. Needs both keys (`!connect` for Quidli, `!bankr` for Bankr); the Bankr key needs **Wallet API enabled**. Any failed or uncertain step stops the chain and reports where the funds are; nothing is retried automatically.
 - `bankr_agent` is a money tool: held for confirm while a document is in context, capped at 8 calls per user per 10 min, and a job still running after 2 min is reported as "may still execute", never resubmitted.
 - Explorer links are shown only when Bankr's own response contained them.
 
