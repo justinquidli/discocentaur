@@ -165,6 +165,7 @@ function gate({ own = {}, roles = [], guildRoles = {}, allowedUsers = [], defaul
     getUserLlmKeyFor: (id, p) => (own[id]?.[p] ? { provider: p, apiKey: own[id][p], model: null } : null),
     hostLlmKeys: () => ({ anthropic: 'HOST', openai: null, gemini: null, hermes: null }),
     DEFAULT_LLM_PROVIDER: defaultProvider,
+    usingKey: (_id, key) => key,
   });
 }
 

@@ -47,6 +47,10 @@ import { createRepeatGuard } from './repeat-guard.js';
 import { pickConditionModel, evaluateCondition } from './condition-check.js';
 import { solanaFeeCheck, solanaFailHint, parseBalanceCommand, balanceChain, formatBalance } from './wallet-balance.js';
 import { parseAllowedUsers, refusalText, createAccessGate } from './access-gate.js';
+import {
+  createKeySharing, parseShareArgs, shareProviderName, relinkEndsShares, sharedKeyLog,
+  formatShareList, sharedWithYouText, shareEndedText,
+} from './key-sharing.js';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -487,11 +491,33 @@ function deleteUserBankrKey(userId) {
   db.prepare('UPDATE user_keys SET bankr_api_key = NULL WHERE discord_id = ?').run(String(userId));
 }
 
-function getUserLlmKeyFor(discordId, provider) {
-  const row = db.prepare('SELECT api_key, model FROM user_llm_keys WHERE user_id = ? AND provider = ?').get(discordId, provider);
+// The user's OWN linked key for a provider. Only for managing their keys
+// (!llm, !llm-share): to run a model, use getUserLlmKeyFor.
+function getOwnLlmKeyFor(discordId, provider) {
+  const row = db.prepare('SELECT api_key, model FROM user_llm_keys WHERE user_id = ? AND provider = ?').get(String(discordId), provider);
   if (!row?.api_key) return null;
   const apiKey = decrypt(row.api_key);
   return apiKey ? { provider, apiKey, model: row.model ?? null } : null;
+}
+
+// Keys members share with each other (!llm-share): see key-sharing.js. The
+// sharer's key is read at use time, never copied, and only for people the
+// access gate lets in.
+const keySharing = createKeySharing({ db, getOwnKey: getOwnLlmKeyFor, allows: (id) => accessGate.allows(id) });
+
+// The key a user's turn runs on for a provider: their own, else one shared with
+// them (sharedFrom set). Never a host key: callers fall back to the host key
+// only where mayUseHostKey allows, and a shared key counts as having a key.
+function getUserLlmKeyFor(discordId, provider) {
+  return keySharing.resolveKey(discordId, provider);
+}
+
+// Marks a turn that runs on someone else's shared key in the log (the sharer's
+// ID, never the key). Returns the key so it can wrap a lookup.
+function usingKey(userId, key, where) {
+  const line = sharedKeyLog(userId, key, where);
+  if (line) console.log(line);
+  return key;
 }
 
 function hasAnyUserLlmKey(discordId) {
@@ -1906,14 +1932,17 @@ async function hostKeyAllowedFor(userId, username, member = null) {
 
 // The key a conditional drop's condition is checked with: the scheduler's own,
 // or the host's only if they may use it. null when there is none.
+// Their own keys include ones shared with them (getUserLlmKeyFor).
 async function conditionCheckerFor(userId, username, { member = null, preferred = null } = {}) {
-  return pickConditionModel({
+  const pick = pickConditionModel({
     ownKey: (p) => getUserLlmKeyFor(String(userId), p),
     hostKeys: hostLlmKeys(),
     allowed: await hostKeyAllowedFor(userId, username, member),
     preferred,
     defaultProvider: DEFAULT_LLM_PROVIDER,
   });
+  if (pick && !pick.host) usingKey(userId, getUserLlmKeyFor(String(userId), pick.provider), 'condition');
+  return pick;
 }
 
 async function conditionClient({ provider, apiKey, model }) {
@@ -2721,10 +2750,10 @@ async function handleMessage(message) {
 
   try {
     if (effectiveProvider === 'gemini') {
-      accumulated = await runGeminiLoop(contextId, contextualText, editor, toolCtx, getUserLlmKeyFor(message.author.id, 'gemini')?.apiKey ?? null);
+      accumulated = await runGeminiLoop(contextId, contextualText, editor, toolCtx, usingKey(message.author.id, getUserLlmKeyFor(message.author.id, 'gemini'), 'chat')?.apiKey ?? null);
       modelLabel = GEMINI_MODEL;
     } else if (effectiveProvider === 'openai') {
-      accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, getUserLlmKeyFor(message.author.id, 'openai')?.apiKey ?? null);
+      accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, usingKey(message.author.id, getUserLlmKeyFor(message.author.id, 'openai'), 'chat')?.apiKey ?? null);
       modelLabel = OPENAI_MODEL;
     } else if (effectiveProvider === 'openrouter') {
       if (!orKey) {
@@ -2735,13 +2764,14 @@ async function handleMessage(message) {
         return;
       }
       const orModel = chModel || orKey.model || 'openai/gpt-4o';
+      usingKey(message.author.id, orKey, 'chat');
       accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
         baseURL: 'https://openrouter.ai/api/v1',
         model: orModel,
       });
       modelLabel = orModel;
     } else if (effectiveProvider === 'hermes') {
-      const hermesRow = getUserLlmKeyFor(message.author.id, 'hermes');
+      const hermesRow = usingKey(message.author.id, getUserLlmKeyFor(message.author.id, 'hermes'), 'chat');
       const hermesKey = hermesRow?.apiKey || NOUS_API_KEY;
       if (!hermesKey) {
         await editor.finalize(
@@ -2798,7 +2828,7 @@ async function handleMessage(message) {
           );
           return;
         }
-        accumulated = await runAnthropicLoop(contextId, handoffText, editor, toolCtx, anthKey?.apiKey ?? null);
+        accumulated = await runAnthropicLoop(contextId, handoffText, editor, toolCtx, usingKey(message.author.id, anthKey, 'minds-handoff')?.apiKey ?? null);
         modelLabel = `${CLAUDE_MODEL} (via Minds)`;
       } else {
         // Async path — fire and forget, background function edits the reply when Mind responds
@@ -2813,13 +2843,14 @@ async function handleMessage(message) {
       // on the OpenRouter key alone, so this must not depend on REQUIRE_USER_LLM_KEY:
       // it did, and with that unset they ran on the host's ANTHROPIC_API_KEY.
       if (!anthKey && orKey && (!mayUseHostKey(message.author.id, message.author.username, message.member) || !anthropic)) {
+        usingKey(message.author.id, orKey, 'chat');
         accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
           baseURL: 'https://openrouter.ai/api/v1',
           model: OPENROUTER_CLAUDE_SLUG,
         });
         modelLabel = `${OPENROUTER_CLAUDE_SLUG} (via OpenRouter)`;
       } else {
-        accumulated = await runAnthropicLoop(contextId, contextualText, editor, toolCtx, anthKey?.apiKey ?? null, chModel);
+        accumulated = await runAnthropicLoop(contextId, contextualText, editor, toolCtx, usingKey(message.author.id, anthKey, 'chat')?.apiKey ?? null, chModel);
         modelLabel = chModel || CLAUDE_MODEL;
       }
     }
@@ -2883,6 +2914,123 @@ function normalizeDmCommand(text) {
   if (!m) return raw;
   const rest = m[2].trim().replace(/\s+/g, ' ');
   return `!${m[1].toLowerCase()} ${rest}`.trimEnd() + (rest ? '' : ' ');
+}
+
+// ─── Sharing your own AI key (!llm-share) ─────────────────────────────────────
+// See key-sharing.js. DM only, like the other key commands. No key material is
+// ever shown: only names, IDs and providers.
+
+const SHARE_CMD_RE = /^!llm-(share|unshare|shares)(?![-\w])\s*([\s\S]*)$/i;
+
+const SHARE_USAGE =
+  'Share your own AI key with someone on this bot:\n' +
+  '`!llm-share <provider> <who>`\n' +
+  '`!llm-unshare <provider> <who>`\n' +
+  '`!llm-shares` — who you share with, and who shares with you\n\n' +
+  'Providers: `anthropic`, `openai`, `gemini`, `hermes` (or `nous`), `openrouter`. `<who>` is an @mention, their Discord user ID, or their username in this server.\n' +
+  'They spend your credits: set a spending limit on the key with your provider. ' +
+  'Removing or replacing the key (`!llm-remove`, `!llm`) stops sharing it. Minds, Bankr and Connect keys can\'t be shared.';
+
+const shareUserCache = new Map();
+async function shareName(userId) {
+  const id = String(userId);
+  if (!shareUserCache.has(id)) {
+    const u = await client.users.fetch(id).catch(() => null);
+    if (u) shareUserCache.set(id, u.username);
+    else return id;
+  }
+  return `@${shareUserCache.get(id)} (${id})`;
+}
+
+const sharerLabel = (author) => `@${author.username} (${author.id})`;
+
+// <who> → a Discord user ID: an @mention, a user ID, or a username (not a
+// nickname or display name) of exactly one member of the home server.
+async function resolveShareTarget(message, who) {
+  const s = String(who ?? '').trim();
+  const idMatch = s.match(/^<@!?(\d{15,22})>$/) ?? s.match(/^(\d{15,22})$/);
+  if (idMatch) {
+    const u = await client.users.fetch(idMatch[1]).catch(() => null);
+    if (!u) return { error: `I can't find a Discord user with ID ${idMatch[1]}.` };
+    return { id: u.id, isBot: !!u.bot };
+  }
+  const m = s.match(/^@?([a-z0-9_.]{2,32})$/i);
+  if (!m) return { error: `I can't tell who "${s}" is. Use an @mention or their Discord user ID.` };
+  if (!activeGuild) return { error: 'I can\'t look up usernames right now. Use their Discord user ID instead (Developer Mode, then right-click them, Copy User ID).' };
+  const name = m[1].toLowerCase();
+  const found = await activeGuild.members.fetch({ query: name, limit: 10 }).catch(() => null);
+  const matches = found ? [...found.values()].filter((mem) => mem.user.username.toLowerCase() === name) : [];
+  if (matches.length === 1) return { id: matches[0].id, isBot: !!matches[0].user.bot };
+  return { error: `I couldn't find the username ${m[1]} in ${activeGuild.name}. Use their Discord user ID instead (Developer Mode, then right-click them, Copy User ID).` };
+}
+
+// Best-effort DM: their DMs may be closed. Nobody the access gate refuses is
+// told, since the share can't work for them.
+async function dmAboutShare(userId, text) {
+  if (!accessGate.allows(userId)) return;
+  await client.users.fetch(String(userId)).then((u) => u.send(text)).catch(() => {});
+}
+
+// Ends `author`'s shares of a provider (all providers when null), tells each
+// sharee, and returns a line for the sharer ('' when nothing was shared).
+async function endKeyShares(author, provider, why) {
+  const ended = keySharing.endShares(author.id, provider);
+  for (const e of ended) {
+    console.log(`[llm-share] ${author.id} stopped sharing ${e.provider} with ${e.shareeId} (${why})`);
+    dmAboutShare(e.shareeId, shareEndedText({ sharerName: sharerLabel(author), provider: e.provider, why }));
+  }
+  if (!ended.length) return '';
+  return `\n\nYou were sharing ${provider ? 'that key' : 'your keys'} with ${ended.length} ${ended.length === 1 ? 'person' : 'people'}. ` +
+    `That has stopped${why === 'replaced' ? ': share the new key again with `!llm-share` if you want to' : ''}.`;
+}
+
+async function handleShareCommand(message, sub, rest) {
+  const me = message.author;
+  if (sub === 'shares') {
+    const given = keySharing.given(me.id);
+    const received = keySharing.received(me.id);
+    const names = new Map();
+    for (const id of [...given.map((g) => g.shareeId), ...received.map((r) => r.sharerId)]) {
+      if (!names.has(id)) names.set(id, await shareName(id));
+    }
+    await message.reply(formatShareList({ given, received, nameOf: (id) => names.get(id) ?? id, cmd: { share: '`!llm-share`', unshare: '`!llm-unshare`' } }));
+    return;
+  }
+  const { provider, rawProvider, who } = parseShareArgs(rest);
+  if (!rawProvider || !who) return message.reply(SHARE_USAGE);
+  if (!provider) return message.reply(`${rawProvider} keys can't be shared. Use: \`anthropic\`, \`openai\`, \`gemini\`, \`hermes\` or \`openrouter\`.`);
+  const target = await resolveShareTarget(message, who);
+  if (target.error) return message.reply(target.error);
+  const shown = shareProviderName(provider);
+  const them = await shareName(target.id);
+
+  if (sub === 'unshare') {
+    if (!keySharing.unshare({ sharerId: me.id, shareeId: target.id, provider })) {
+      return message.reply(`You weren't sharing your ${shown} key with ${them}. See \`!llm-shares\``);
+    }
+    console.log(`[llm-share] ${me.id} stopped sharing ${provider} with ${target.id} (unshared)`);
+    dmAboutShare(target.id, shareEndedText({ sharerName: sharerLabel(me), provider, why: 'unshared' }));
+    return message.reply(`🗑️ Stopped sharing your ${shown} key with ${them}.`);
+  }
+
+  const r = target.isBot ? { ok: false, reason: 'bot' }
+    : keySharing.share({ sharerId: me.id, shareeId: target.id, provider, botId: client.user?.id });
+  if (!r.ok) {
+    return message.reply({
+      'no-key': `You haven't linked a ${shown} key, so there's nothing to share. Link one with \`!llm ${shown} <key>\` first.`,
+      self: 'That\'s you. Your key already works for you.',
+      bot: 'You can\'t share a key with a bot.',
+      provider: `${rawProvider} keys can't be shared.`,
+    }[r.reason]);
+  }
+  console.log(`[llm-share] ${me.id} shared ${provider} with ${target.id}`);
+  if (!r.renewed) dmAboutShare(target.id, sharedWithYouText({ sharerName: sharerLabel(me), provider }));
+  return message.reply(
+    `✅ ${r.renewed ? 'Still sharing' : 'Shared'} your ${shown} key with ${them}.\n\n` +
+    `When they have no ${shown} key of their own, their chats on ${shown} run on yours and spend your credits. ` +
+    'They never see the key. Set a spending limit on it with your provider.\n\n' +
+    `Stop: \`!llm-unshare ${shown} ${target.id}\``
+  );
 }
 
 async function handleDM(message) {
@@ -3034,7 +3182,8 @@ async function handleDM(message) {
         '  Example: `!llm hermes sk-... upstage/solar-mini-4-5:free`  (free tier)\n' +
         '  Nous Portal proxies 200+ models — see portal.nousresearch.com/info\n\n' +
         'Your key is stored encrypted and used instead of the host key. DM `!llm-remove` to disconnect.\n' +
-        'Tip: set a spending limit on the key with your provider.'
+        'Tip: set a spending limit on the key with your provider.\n\n' +
+        'Share it with someone: `!llm-share <provider> <who>` (see `!llm-shares`).'
       );
       return;
     }
@@ -3045,7 +3194,10 @@ async function handleDM(message) {
     }
 
     if (!encKey) return refuseUnencrypted(message);
+    const before = getOwnLlmKeyFor(message.author.id, provider);
     setUserLlmKey(message.author.id, provider, apiKey, model);
+    // A new key ends this key's shares: they agreed to share the old one.
+    const shareNote = relinkEndsShares(before, apiKey) ? await endKeyShares(message.author, provider, 'replaced') : '';
     const modelNote = provider === 'openrouter' ? ` (model: ${model || 'openai/gpt-4o'})`
       : provider === 'hermes' ? ` (model: ${model || NOUS_MODEL})`
       : '';
@@ -3055,7 +3207,7 @@ async function handleDM(message) {
       `provider, say "switch to ${provider}" there first — then it'll run on your own credits.\n\n` +
       'DM `!llm-remove` anytime to disconnect. Tip: set a spending limit on this key with your provider, ' +
       'so a leaked key can only cost so much.\n\n' +
-      HOST_ACCESS_NOTE + DM_KEY_NOTE
+      HOST_ACCESS_NOTE + shareNote + DM_KEY_NOTE
     );
     return;
   }
@@ -3069,11 +3221,19 @@ async function handleDM(message) {
       return;
     }
     const removed = deleteUserLlmKey(message.author.id, prov);
-    await message.reply(!removed
+    // A removed key is no longer shared with anyone.
+    const shareNote = await endKeyShares(message.author, prov, 'removed');
+    await message.reply((!removed
       ? (prov ? `You had no ${prov} key stored, so nothing was removed.` : 'You had no LLM keys stored, so nothing was removed.')
       : prov
         ? `🗑️ Your ${prov} key has been removed.`
-        : '🗑️ All your LLM keys have been removed.');
+        : '🗑️ All your LLM keys have been removed.') + shareNote);
+    return;
+  }
+
+  const shareCmd = content.trim().match(SHARE_CMD_RE);
+  if (shareCmd) {
+    await handleShareCommand(message, shareCmd[1].toLowerCase(), shareCmd[2]);
     return;
   }
 
@@ -3086,6 +3246,8 @@ async function handleDM(message) {
       '`!bankr-remove` — remove your Bankr key\n' +
       '`!llm <provider> <api-key>` — bring your own LLM key (anthropic, gemini, openai, openrouter for 100+ models, or hermes)\n' +
       '`!llm-remove` — remove your LLM key\n' +
+      '`!llm-share <provider> <who>` / `!llm-unshare <provider> <who>` — share your own LLM key with someone, or stop\n' +
+      '`!llm-shares` — who you share LLM keys with, and who shares with you\n' +
       '`!minds <builder-api-key>` — connect your Minds agent (key from https://build.hellominds.ai/console)\n' +
       '`!minds <builder-api-key> <mind-name>` — connect a specific Mind if you have more than one\n' +
       '`!minds-remove` — remove your Minds credentials\n' +
