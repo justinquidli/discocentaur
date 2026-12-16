@@ -5,6 +5,15 @@
 
 A Claude-powered Discord bot with [Quidli Connect](https://connect.quid.li) integration. Ask it in plain English to look up wallets, check reputation scores, and send tokens — all without anyone needing to share a wallet address.
 
+## Your own copy, your own keys
+
+This repo is the code, not a hosted service. Every copy someone runs is a separate bot with its own Discord application, its own keys and its own database. Copies share nothing with each other: your keys only reach the copy you link them to. The copy Quidli runs, DiscoCentaur in the Quidli server, is a demo for trying it out.
+
+- **To use it in your own server, run your own copy** ([Setup](#setup)). Your keys then stay on your machine, and member lists, presence and search work for your server.
+- **Whoever runs a copy can read the keys linked to it.** Members link their Connect key (it can send from their wallet), their Bankr key and their AI keys. Encryption doesn't stop the person running the bot from reading them (see [Securing your bot](#securing-your-bot)). Only link your keys to a copy run by you or someone you trust.
+- **The bot's own keys are only for you.** Its AI keys and Connect key work for `BOT_OWNER_ID` and anyone you allow ([Who can use the host's keys](#who-can-use-the-hosts-keys)). Everyone else brings their own.
+- **Keep your copy to your own server**, unless you mean to hold other people's keys for them: turn **Public Bot** off ([Securing your bot](#securing-your-bot)). Opening a bot to many servers also runs into Discord's rules: past 100 servers it needs Discord's verification, and its approval for the member, presence and message-content access this bot uses.
+
 ## What it can do
 
 - **Send tokens** — drop USDC or other tokens to individuals or entire Discord roles via Quidli Smart Send
