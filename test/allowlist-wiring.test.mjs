@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { parseConfirmCommand, parseSendGuard, sendGuardPrompt } from '../held-actions.js';
 import { parseBalanceCommand } from '../wallet-balance.js';
 import { createAccessGate, parseAllowedUsers, refusalText } from '../access-gate.js';
+import { findPastedSecret, pastedSecretReply } from '../pasted-secrets.js';
 
 const SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'bot.js'), 'utf8');
 const grab = (re, what) => {
@@ -43,6 +44,7 @@ function makeBot(allowedRaw, { activeChannels = [] } = {}) {
     checkWatchers: async (m) => { watcherChecks.push(m.content); },
     takeSetupPaste: async (m) => { pasteChecks.push(m.content); return false; },
     offerSetup: async () => { handled.push('setup'); },
+    findPastedSecret, pastedSecretReply,
   };
   const { onMessageCreate } = new Function(...Object.keys(deps),
     `${DISPATCH_SRC}\nreturn { onMessageCreate };`)(...Object.values(deps));
@@ -181,4 +183,14 @@ test('DISCORD_ALLOWED_ROLES is unchanged: still checked in handleMessage, server
   const hm = fn('handleMessage');
   assert.match(hm, /if \(!isDM && ALLOWED_ROLES\.size > 0\) \{/);
   assert.match(hm, /Only \$\{roleList\} members can engage with me\./);
+});
+
+test('a key pasted in a channel with no key command is deleted and never reaches watchers or the model', async () => {
+  const bot = makeBot('');
+  const m = msg(OWNER, `here is my new key QC_${'x'.repeat(30)}`, { mention: true });
+  await bot.onMessageCreate(m);
+  assert.equal(m.deleted, true);
+  assert.deepEqual(bot.handled, []);
+  assert.deepEqual(bot.watcherChecks, []);
+  assert.match(m.sent[0], /Quidli Connect key/);
 });
