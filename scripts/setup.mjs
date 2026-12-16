@@ -204,6 +204,9 @@ export async function checkGemini(key, preferred, fetchImpl = fetch) {
 // can't look anyone up or send without tools).
 const NOUS = 'https://inference-api.nousresearch.com/v1';
 const TOOL_PROBE = [{ type: 'function', function: { name: 'ping', description: 'Reply with ok', parameters: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] } } }];
+// The bot's default (NOUS_MODEL in bot.js). Tried right after the model in
+// .env, so an old retired choice falls back to it before any other free model.
+export const DEFAULT_NOUS_MODEL = 'upstage/solar-mini-4-5:free';
 export async function checkNous(key, preferred, fetchImpl = fetch) {
   const list = await fetchImpl(`${NOUS}/models`);
   if (!list.ok) return { ok: false, why: `Nous Portal answered ${list.status}. Try again in a minute.` };
@@ -211,7 +214,7 @@ export async function checkNous(key, preferred, fetchImpl = fetch) {
   const toolCapable = (m) => (m.supported_parameters ?? []).includes('tools');
   const ids = new Set(models.map((m) => m.id));
   const candidates = [
-    ...(preferred && ids.has(preferred) ? [preferred] : []),
+    ...[preferred, DEFAULT_NOUS_MODEL].filter((id) => id && ids.has(id)),
     ...models.filter((m) => m.id.endsWith(':free') && toolCapable(m)).map((m) => m.id),
   ].filter((id, i, a) => a.indexOf(id) === i);
   if (!candidates.length) return { ok: false, why: 'Nous Portal lists no free model that supports tools right now. Set NOUS_MODEL to a paid one in .env.' };
