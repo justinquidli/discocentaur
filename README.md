@@ -13,7 +13,7 @@ A Claude-powered Discord bot with [Quidli Connect](https://connect.quid.li) inte
 - **Pay invoices from a PDF** — drop an invoice in chat; the bot reads it and prepares the payment to the vendor's email or social handle, held until you `!confirm` ([details](#pdf-attachments))
 - **Multi-chain** — Base by default, the only chain with sponsored gas (set `DEFAULT_CHAIN` to any chain Connect sends on, e.g. `solana` or `arbitrum`), or any chain Connect offers for drops; the bot reads that list from Connect rather than keeping its own (on 2026-11-27: Ethereum, Optimism, Polygon, Arbitrum, Avalanche, World Chain, Celo, Monad, Robinhood Chain, Arc and Solana). Explorer links follow the chain
 - **No accidental double payments** — the same payment from the same person within two minutes (a message sent twice, a retry) waits for `!confirm`.
-- **Look up wallets** — resolve any Discord user, Farcaster handle, Twitter, email, GitHub, LinkedIn, Slack, Telegram, or phone number to their ETH/SOL wallet address
+- **Look up wallets** — resolve any Discord user or other social identity Connect supports (X, Farcaster, Bluesky, GitHub, Telegram, email, phone, …) to their ETH/SOL wallet address
 - **Check reputation scores** — get a composite web3 reputation score (Neynar, Lens, Ethos) for any user by social identity
 - **Check who you trust** — reply to someone and ask "is this my co-founder?"; the bot checks your onchain trust graph by their account ID, not their display name ([details](#replying-to-a-message))
 - **Send guardrail** — you choose whether sends wait for `!confirm`: never, always, or when you're replying to someone ([details](#send-guardrail))
@@ -176,8 +176,9 @@ last pushed to `main`.
 2. moves to the release, and reinstalls packages only if `package.json` / `package-lock.json`
    changed;
 3. checks the new code (`node --check bot.js`, `npm test`) and puts everything back if that fails;
-4. restarts into it — under pm2 only, since pm2 brings the bot back. Anything already sending
-   finishes first. Not under pm2, you get a message asking you to restart.
+4. restarts into it — under pm2 only, since pm2 brings the bot back. It waits until nothing is
+   being sent and no payout is running, checking again every minute. Not under pm2, you get a
+   message asking you to restart.
 
 After the restart the owner (`BOT_OWNER_ID`) gets a DM saying which release is running and what
 changed. Problems are DMed too, once each.
@@ -351,12 +352,10 @@ attestation from the key owner's wallet — and are offered only because they ar
 `!confirm <code>`, whether or not a document is in the conversation. Any other write tool Connect
 adds stays withheld until someone deliberately adds it to that set.
 
-**Trusting a group.** Connect attests one identity per call, so "trust everyone in core at level 80,
-context team:quidli" would otherwise mean one `!confirm` per person. The bot's own `trust_many`
-tool holds the whole list (up to 25) behind **one** `!confirm`, then calls `connect_trust_create`
-for each person in turn. Each is still its own transaction on Base, paid in ETH by your Connect wallet.
-The member list comes from `discord_get_role_members` for a role. A failure part way through is reported per person and
-the rest still run. Logic in `held-actions.js` (`validateTrustBatch`); tests in
+**Trusting a group.** Asking for several people one by one would mean one `!confirm` per person. The bot's own `trust_many`
+tool holds the whole list (up to 25) behind **one** `!confirm`, then sends it to `connect_trust_create`
+in a single call: one transaction on Base, paid in ETH by your Connect wallet. The member list comes from `discord_get_role_members` for a role`.
+The reply says who was newly trusted, who already was, and whose wallet Connect is still setting up (ask again in a minute for them). Logic in `held-actions.js` (`validateTrustBatch`); tests in
 `test/pdf.test.mjs`.
 
 How it works:
@@ -632,7 +631,8 @@ DM before approving.
 
 **Don't restart during a payout.** The CLI runs in its own process, and a pm2 restart stops it too;
 the bot's 10-second shutdown wait doesn't cover a run that takes minutes. Check
-`pgrep -fl payout.js` before deploying.
+`pgrep -fl payout.js` before restarting by hand. Automatic updates already wait: the bot restarts
+into a new release only once no payout (and no send) is running.
 
 ## Role management
 

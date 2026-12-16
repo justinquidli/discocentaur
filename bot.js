@@ -37,6 +37,7 @@ import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM
 import { createShutdown } from './shutdown.js';
 import { createAutoUpdater, supervised } from './self-update.js';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
@@ -3233,7 +3234,16 @@ client.once(Events.ClientReady, (c) => {
     dir: fileURLToPath(new URL('.', import.meta.url)),
     mode: AUTO_UPDATE,
     canRestart: supervised(),
-    restart: () => shutdown.shutdown('update'),
+    // Never restart mid-send, or mid-payout: a payout runs for minutes in a child
+    // process that a restart would kill (README, "Don't restart during a payout").
+    restart: function restartWhenIdle() {
+      if (shutdown.inflightCount > 0 || spawnSync('pgrep', ['-f', 'payout.js']).status === 0) {
+        console.log('[update] new release installed; waiting for running work to finish before restarting');
+        setTimeout(restartWhenIdle, 60_000);
+        return;
+      }
+      shutdown.shutdown('update');
+    },
     notifyOwner: (t) => (BOT_OWNER_ID ? c.users.fetch(BOT_OWNER_ID).then((u) => u.send(t)).then(() => {}) : Promise.resolve()).catch(() => {}),
   });
   console.log(`   Updates: ${!updater.enabled ? 'off (AUTO_UPDATE=false)' : String(AUTO_UPDATE).toLowerCase() === 'notify' ? 'owner is told about new releases' : supervised() ? 'new releases installed daily, then restarted' : 'new releases installed daily; restart to run them (not under pm2)'}`);
