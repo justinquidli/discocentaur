@@ -71,7 +71,7 @@ The LLM decides when to call tools based on natural language. No commands needed
 - Node.js 22+ (uses built-in `node:sqlite`)
 - A Discord bot application
 - One AI key: Anthropic, OpenAI, Gemini or Nous Portal. `DEFAULT_LLM_PROVIDER` picks which one the bot runs on. Anthropic is recommended; a free [Nous Portal](https://portal.nousresearch.com) account unlocks tool-calling models at no cost
-- A Quidli Connect API key (from [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts))
+- A Quidli Connect API key (from [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents))
 - *(Optional)* Brave Search API key for web search and conditional drops
 - *(Optional)* More AI keys, to switch providers per channel
 
@@ -126,7 +126,7 @@ cp .env.example .env
 | `DEFAULT_LLM_PROVIDER` | — | The AI the bot runs on: `anthropic` (default), `openai`, `gemini` or `hermes` (Nous Portal). Users can switch per channel |
 | AI key | ✅ | One key, for `DEFAULT_LLM_PROVIDER`: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `NOUS_API_KEY`. The bot won't start without it. Add more to switch providers |
 | `ANTHROPIC_API_KEY` | — | From [console.anthropic.com](https://console.anthropic.com). Required if the provider is `anthropic` |
-| `QUIDLI_API_KEY` | ✅ | API key from [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts) (tap **Enable API access**) |
+| `QUIDLI_API_KEY` | ✅ | API key from [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents) (tap **Enable API access**) |
 | `MASTER_ENCRYPTION_KEY` | ✅ | A random secret you generate (not a Quidli key): 64 hex chars that encrypt the keys your users link. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Without it the bot runs, but users can't link keys. Back it up — see [Securing your bot](#securing-your-bot) |
 | `BOT_OWNER_ID` | ✅* | Your Discord user ID. Grants you the host Quidli wallet without `!connect`, **and** is the only account that can use the host's LLM keys by default. Leave it unset and nobody can — every user must bring their own key. |
 | `BANKR_API_KEY` | — | Your own [Bankr](https://bankr.bot/api) key, used only by `BOT_OWNER_ID`. Everyone else links their own with `!bankr <key>`. Needed for swaps and market questions; the bot runs without it, minus those ([details](#bankr--swaps-and-market-data)) |
@@ -146,13 +146,13 @@ cp .env.example .env
 | `HOME_GUILD_ID` | — | The server ID whose members the bot serves (member lists, presence, message search). Optional when the bot is in one server. `npm run setup` sets it ([Securing your bot](#securing-your-bot)) |
 | `SYSTEM_PROMPT` | — | Override the default system prompt |
 
-### 3. Set up Payouts on Connect
+### 3. Set up Payments on Connect
 
-1. Go to [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts) and tap **Enable API access** to get your key.
-2. Turn on **Enable payouts**. This lets your API key send from your Agent wallet.
+1. Go to [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents) and tap **Enable API access** to get your key.
+2. Turn on **Payments**. This lets your API key send from your Agent wallet.
 3. Add tokens and gas to your **Agent wallet**. Gas is sponsored on Base; on other chains keep some of the chain's gas token there too.
 
-On a chain without payouts support, set a delegation under **Spending caps** instead. To write trust attestations, also turn on **Enable trust attestations** and keep some ETH on Base for gas.
+On a chain Payments does not cover (Celo, Monad, Arc, Robinhood Chain), set **Onchain rules** instead. To write trust attestations, also turn on **Trust** and keep some ETH on Base for gas.
 
 ### 4. Install and run
 
@@ -332,7 +332,7 @@ DM @DiscoCentaur: !bankr                    — check whether a Bankr key is lin
 DM @DiscoCentaur: !bankr-remove
 ```
 
-Get a key at [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts) (tap **Enable API access**). Keys are stored encrypted with AES-256-GCM.
+Get a key at [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents) (tap **Enable API access**). Keys are stored encrypted with AES-256-GCM.
 
 `!balance` (in a DM or any channel) DMs you what your Agent wallet holds on the default chain; `!balance solana` for another chain. On Solana it also says whether there's enough SOL for fees: keep about 0.01 SOL, since each send costs a tiny fee and paying someone a token for the first time costs about 0.002 SOL. A Solana send with no SOL for the fee is stopped before it reaches Connect, and a low balance gets a heads-up.
 
@@ -790,7 +790,7 @@ request, or switch providers — nothing after the cap was executed.
 
 **Role lookups return wrong members:** Use the Discord role picker (type `@` and select from the dropdown) rather than typing the role name as plain text.
 
-**Drop returns 400:** At [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts), make sure **Enable payouts** is on and your Agent wallet has the tokens and gas.
+**Drop returns 400:** At [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents), make sure **Payments** is on and your Agent wallet has the tokens and gas.
 
 **Lookup, score or balance says a key is needed:** the person asking must link their own key with `!connect <key>` in a DM. The host key (`QUIDLI_API_KEY`) only covers `BOT_OWNER_ID`. If *nobody* gets Connect tools, check `QUIDLI_API_KEY` is set in `.env`: the bot registers Connect's MCP tools only when it has a host key.
 
