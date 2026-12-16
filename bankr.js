@@ -106,7 +106,7 @@ export function createBankrThreads({ ttlMs = 4 * 60 * 60 * 1000, now = () => Dat
 
 // ─── Swap via Bankr, funded from Connect ─────────────────────────────────────
 // Connect can't swap, so a swap runs in the Bankr wallet. By default the sell
-// side comes from the user's Connect Smart Send wallet and the proceeds go back
+// side comes from the user's Connect wallet and the proceeds go back
 // there:
 //   0. resolve recipients to wallets (if any)            — nothing moved yet
 //   1. read both wallets; stop if Bankr has no gas or the source lacks funds
@@ -267,7 +267,7 @@ export async function bankrSwapAndDrop(input, deps, {
   try {
     cBal = await getConnectBalance(chainId);
     connectAddress = cBal?.walletAddress;
-    if (!EVM_ADDR_RE.test(connectAddress ?? '')) throw new Error('no Smart Send wallet address in the balance response');
+    if (!EVM_ADDR_RE.test(connectAddress ?? '')) throw new Error('no Connect wallet address in the balance response');
   } catch (err) {
     return done('failed', `Could not read the Connect wallet, nothing was moved: ${err.message}`, { stage: 'preflight' });
   }

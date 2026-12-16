@@ -216,7 +216,7 @@ test('Link Connect → paste in the DM → checked, stored, asked to delete, che
   await bot.onSetupButton(i);
   assert.deepEqual(i.calls.map(([k]) => k), ['deferUpdate', 'editReply'], 'acknowledged first, then the message is edited');
   const payload = edited(i);
-  assert.match(payload.content, /connect\.quid\.li[\s\S]*Smart Send[\s\S]*Paste it here[\s\S]*Discord won't let me delete it/);
+  assert.match(payload.content, /connect\.quid\.li[\s\S]*Enable API access[\s\S]*Paste it here[\s\S]*Discord won't let me delete it/);
   assert.deepEqual(idsOf(payload), ['setup:cancel']);
   const m = msg(alice, KEY, { dm: true });
   assert.equal(await bot.takeSetupPaste(m), true);

@@ -4,7 +4,7 @@
  * Features:
  * - Claude assistant with per-channel conversation history
  * - Quidli Connect API: lookup wallet addresses for Discord users
- * - Per-user Quidli API keys: DM !connect YOUR_KEY to use your own Smart Send wallet
+ * - Per-user Quidli API keys: DM !connect YOUR_KEY to use your own Connect wallet
  */
 
 import 'dotenv/config';
@@ -204,7 +204,7 @@ You are DiscoCentaur, a Discord bot that sends crypto tokens to people using Qui
 - Be concise. One sentence for success, one sentence for failure.
 
 ## Checking balance (connect_drop_balance)
-- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Smart Send wallet.
+- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Connect wallet.
 - Balances come back as balanceInWei with a decimals field — divide before showing a human number, and use the symbol from the response.
 - Before a drop that looks large, or after a drop fails for funding reasons, check the balance and say plainly what's short — the token or the gas.
 - Do NOT check balance before every routine drop; it's an extra call and most drops are fine.
@@ -2679,9 +2679,9 @@ async function handleMessage(message) {
   const senderName = message.member?.displayName ?? message.author.username;
   const senderApiKey = getUserApiKey(message.author.id);
   const walletNote = senderApiKey
-    ? '[User has a personal Quidli API key connected — drops will use their Smart Send wallet]'
+    ? '[User has a personal Quidli API key connected — drops will use their Connect wallet]'
     : isOwner
-      ? '[User is the bot owner — drops will use the host Smart Send wallet]'
+      ? '[User is the bot owner — drops will use the host Connect wallet]'
       : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me \`!connect <your-api-key>\` to link their Quidli account (get a key at connect.quid.li). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
   const now = new Date();
   const timeContext = `[Current date and time: ${now.toUTCString()} | Local ISO: ${now.toISOString()}]`;
@@ -3087,8 +3087,8 @@ async function handleDM(message) {
     if (!encKey) return refuseUnencrypted(message);
     setUserApiKey(message.author.id, apiKey);
     await message.reply(
-      '✅ Connected! Drops will now use your Smart Send wallet.\n\n' +
-      '⚠️ Your API key only has access to your Smart Send balance — not your main wallet. ' +
+      '✅ Connected! Drops will now use your Connect wallet.\n\n' +
+      '⚠️ Your API key only has access to your Connect wallet balance — not your main wallet. ' +
       'Keep only amounts you\'re comfortable with for sending. DM `!revoke` anytime to disconnect, ' +
       'and you can revoke the key itself at connect.quid.li.\n\n' +
       HOST_ACCESS_NOTE + DM_KEY_NOTE
@@ -3284,7 +3284,7 @@ async function handleDM(message) {
     await message.reply(
       'Available commands:\n' +
       '`!setup` — first time? Step-by-step setup: link Connect, an AI and Bankr with buttons\n' +
-      '`!connect <your-api-key>` — link your Quidli account so drops use your own Smart Send wallet\n' +
+      '`!connect <your-api-key>` — link your Quidli account so drops use your own Connect wallet\n' +
       '`!revoke` — remove your stored API key\n' +
       '`!bankr <bankr-api-key>` — link your Bankr wallet for trading (key from https://bankr.bot/api)\n' +
       '`!bankr-remove` — remove your Bankr key\n' +
@@ -3483,7 +3483,7 @@ async function handleBalance(message, { chain: named }) {
   try { bal = JSON.parse(await mcpCallTool('connect_drop_balance', { chainId: picked.chain.id }, key)); }
   catch (err) { return message.reply(`⚠️ Couldn't read the balance from Quidli Connect: ${String(err.message).slice(0, 150)}. Try again in a minute.`); }
   if (Number(bal?.httpStatus) >= 400 || !bal?.walletAddress) {
-    return message.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is Smart Send on at https://connect.quid.li?`);
+    return message.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is API access enabled at https://connect.quid.li?`);
   }
   const who = senderApiKey ? 'Your Connect wallet' : 'The bot\'s wallet (your Connect key from setup)';
   await say(formatBalance(bal, picked.chain, { who }));

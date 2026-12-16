@@ -67,7 +67,7 @@ test('the AI menu offers the five providers, Nous Portal marked free', () => {
 test('paste prompts say where to get the key, and that the message is deleted (Telegram) or should be (Discord)', () => {
   const c = pastePrompt('connect', null, 'telegram');
   assert.match(c, /connect\.quid\.li/);
-  assert.match(c, /Smart Send/);
+  assert.match(c, /Enable API access/);
   assert.match(c, /fund/);
   assert.match(c, /Paste it here/);
   assert.match(c, /delete your message right after/);
@@ -146,10 +146,10 @@ test('paste to link: Connect key, valid', async () => {
   assert.equal(await h.flow.receive('1', 'send 5 usdc to bob'), null, 'the next message is just a message');
 });
 
-test('paste to link: Connect without Smart Send says to turn it on', async () => {
+test('paste to link: Connect without API access says to enable it', async () => {
   const h = harness({ results: { connect: { ok: true, username: null, smartSendWallet: null } } });
   await h.flow.press('1', 'setup:connect');
-  assert.match(allText(await h.flow.receive('1', KEY)), /Turn on Smart Send at https:\/\/connect\.quid\.li/);
+  assert.match(allText(await h.flow.receive('1', KEY)), /Enable API access at https:\/\/connect\.quid\.li/);
 });
 
 test('paste to link: each AI provider, checked and stored with its provider', async () => {

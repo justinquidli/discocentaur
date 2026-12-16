@@ -126,7 +126,7 @@ const CANCEL = [{ id: 'setup:cancel', label: 'Cancel' }];
 export function pastePrompt(kind, provider, platform) {
   const paste = `Paste it here. ${platformOf(platform).pasteNote}`;
   if (kind === 'connect') {
-    return 'Get your key at https://connect.quid.li → API keys. To send, turn on Smart Send there and add funds to it.\n\n' + paste;
+    return 'Get your key at https://connect.quid.li → Enable API access. To send, add funds to your Connect wallet there.\n\n' + paste;
   }
   if (kind === 'bankr') {
     return 'Bankr is optional: it lets me swap tokens for you. Create a key at https://bankr.bot/api with Agent API and Wallet API on and Read Only off.\n\n' + paste;
@@ -349,7 +349,7 @@ export function createSetupFlow({
     let done;
     if (w.kind === 'connect') {
       done = `✅ Connect linked${result.username ? ` (${result.username})` : ''}.` +
-        (result.smartSendWallet === null ? ' Turn on Smart Send at https://connect.quid.li and add funds before you send.' : '');
+        (result.smartSendWallet === null ? ' Enable API access at https://connect.quid.li and add funds to your Connect wallet before you send.' : '');
     } else if (w.kind === 'bankr') {
       done = '✅ Bankr linked. I can trade and check balances on your Bankr wallet when you ask.';
     } else {
