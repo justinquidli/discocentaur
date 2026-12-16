@@ -17,6 +17,7 @@ import {
   GatewayIntentBits,
   Partials,
   Events,
+  PermissionFlagsBits,
 } from 'discord.js';
 import {
   isPdfAttachment, fetchPdf, extractPdfText, hasNoTextLayer, formatDocumentBlock, historyHasDocument,
@@ -93,6 +94,8 @@ const {
   // Updates to new releases (vX.Y.Z tags): 'true' installs them (default),
   // 'notify' only tells the owner, 'false' does nothing. See README, "Updating".
   AUTO_UPDATE = 'true',
+  // The server whose members the bot serves. Optional with one server.
+  HOME_GUILD_ID = '',
 } = process.env;
 
 // Nous Portal is OpenAI-compatible — reuses runOpenAILoop with a custom baseURL,
@@ -494,14 +497,14 @@ function setUserLlmModel(discordId, provider, model) {
   db.prepare('UPDATE user_llm_keys SET model = ? WHERE user_id = ? AND provider = ?').run(model, discordId, provider);
 }
 
+// Returns how many keys were removed.
 function deleteUserLlmKey(discordId, provider) {
-  if (provider) {
-    db.prepare('DELETE FROM user_llm_keys WHERE user_id = ? AND provider = ?').run(discordId, provider);
-  } else {
-    db.prepare('DELETE FROM user_llm_keys WHERE user_id = ?').run(discordId);
-  }
+  const r = provider
+    ? db.prepare('DELETE FROM user_llm_keys WHERE user_id = ? AND provider = ?').run(discordId, provider)
+    : db.prepare('DELETE FROM user_llm_keys WHERE user_id = ?').run(discordId);
   // Clear legacy columns so the migration doesn't resurrect removed keys
-  db.prepare('UPDATE user_keys SET llm_provider = NULL, llm_api_key = NULL, llm_model = NULL WHERE discord_id = ?').run(discordId);
+  const legacy = db.prepare('UPDATE user_keys SET llm_provider = NULL, llm_api_key = NULL, llm_model = NULL WHERE discord_id = ? AND llm_api_key IS NOT NULL').run(discordId);
+  return Number(r.changes) + Number(legacy.changes);
 }
 
 function getUserMindsCredentials(discordId) {
@@ -781,6 +784,19 @@ async function ensureMembersFetched() {
   }
 }
 
+// Server tools (role members, presence, message search, presence-based drops)
+// only cover the bot's home server and only answer people in it. Without this,
+// anyone who added the bot to another server, or DMed it from outside, could
+// list this server's members and see who posts in channels hidden from them.
+async function requireHomeMember(senderId, currentChannelId) {
+  if (!activeGuild) throw new Error('Guild not available');
+  const here = currentChannelId ? await client.channels.fetch(String(currentChannelId)).catch(() => null) : null;
+  if (here?.guildId && here.guildId !== activeGuild.id) throw new Error('Server tools only work in the bot\'s home server.');
+  const member = await activeGuild.members.fetch(String(senderId)).catch(() => null);
+  if (!member) throw new Error('Only members of the bot\'s home server can use this.');
+  return member;
+}
+
 async function getDiscordRoleMembers(roleQuery, excludeIds = []) {
   await ensureMembersFetched();
   // Match by ID or name (case-insensitive)
@@ -801,13 +817,19 @@ async function getDiscordRoleMembers(roleQuery, excludeIds = []) {
 
 // ─── Discord message search ───────────────────────────────────────────────────
 
-async function searchDiscordMessages({ query, channelId, withinMinutes = 60, excludeIds = [], currentChannelId }) {
+async function searchDiscordMessages({ query, channelId, withinMinutes = 60, excludeIds = [], currentChannelId, requester }) {
   const targetChannelId = channelId || currentChannelId;
   if (!targetChannelId) throw new Error('No channel ID available');
 
   const channel = await client.channels.fetch(targetChannelId).catch(() => null);
   if (!channel) throw new Error(`Channel ${targetChannelId} not found or not accessible`);
   if (!channel.isTextBased()) throw new Error('Channel is not a text channel');
+  // Only channels of the home server that the person asking can read themselves.
+  if (channel.guildId !== activeGuild?.id) throw new Error('That channel isn\'t in this server.');
+  const perms = requester ? channel.permissionsFor(requester) : null;
+  if (!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
+    throw new Error('You can\'t read that channel, so I won\'t search it for you.');
+  }
 
   const since = Date.now() - withinMinutes * 60 * 1000;
   const excluded = new Set(excludeIds);
@@ -1701,6 +1723,7 @@ async function runTool(name, input, {
       }
       return JSON.stringify({ error: 'No Quidli API key connected. Sent a DM with setup instructions.' });
     }
+    if (input.presenceFilter) await requireHomeMember(senderId, currentChannelId);
     const { condition, checkAt, ...dropParams } = input;
     const checkAtMs = new Date(checkAt).getTime();
     if (isNaN(checkAtMs)) return JSON.stringify({ error: 'Invalid checkAt timestamp. Provide an ISO 8601 UTC string, e.g. "2026-06-27T22:30:00Z".' });
@@ -1747,12 +1770,14 @@ async function runTool(name, input, {
     // Always exclude the sender and the bot, regardless of what Claude passes
     const alwaysExclude = [senderId, botId].filter(Boolean);
     const excludeIds = [...new Set([...(input.excludeIds ?? []), ...alwaysExclude])];
+    await requireHomeMember(senderId, currentChannelId);
     const members = await getDiscordRoleMembers(input.roleName, excludeIds);
     return JSON.stringify(members, null, 2);
   }
   if (name === 'discord_get_members_by_status') {
     const alwaysExclude = [senderId, botId].filter(Boolean);
     const excludeIds = [...new Set([...(input.excludeIds ?? []), ...alwaysExclude])];
+    await requireHomeMember(senderId, currentChannelId);
     const members = await getMembersByStatus(input.statuses, input.roleId, excludeIds);
     return JSON.stringify(members, null, 2);
   }
@@ -1809,6 +1834,7 @@ async function runTool(name, input, {
       }
       return JSON.stringify({ error: 'User has no Quidli API key connected. Sent them a DM with setup instructions.' });
     }
+    if (input.presenceFilter) await requireHomeMember(senderId, currentChannelId);
     const { delayMinutes, ...dropInput } = input;
     const executeAt = Math.floor((Date.now() + delayMinutes * 60 * 1000) / 1000); // unix seconds
     const jobId = crypto.randomUUID();
@@ -1826,7 +1852,8 @@ async function runTool(name, input, {
   if (name === 'discord_search_messages') {
     const alwaysExclude = [senderId, botId].filter(Boolean);
     const excludeIds = [...new Set([...(input.excludeIds ?? []), ...alwaysExclude])];
-    const results = await searchDiscordMessages({ ...input, excludeIds, currentChannelId });
+    const requester = await requireHomeMember(senderId, currentChannelId);
+    const results = await searchDiscordMessages({ ...input, excludeIds, currentChannelId, requester });
     return JSON.stringify(results, null, 2);
   }
   throw new Error(`Unknown tool: ${name}`);
@@ -2800,8 +2827,23 @@ const KEY_IN_CHANNEL_RE = /(?:^|\s)!(bankr|connect|llm|minds)(?![-\w])[\s:=]+(?:
 const DM_KEY_NOTE = '\n\n🧹 Discord won\'t let me delete your message here. Please delete it yourself so the key isn\'t left in this DM.';
 const refuseUnencrypted = (message) => message.reply(NO_MASTER_KEY_REPLY + DM_KEY_NOTE).catch(() => {});
 
+// Key commands in a DM, matched however they're typed: any case, and any
+// whitespace, ':' or '=' after the name ("!Connect KEY", "!connect\nKEY",
+// "!LLM openai sk-…"). Anything that didn't match used to fall through to the
+// model, sending the key to the AI provider and into chat history.
+const DM_KEY_COMMAND_RE = /^!(connect|minds|llm-remove|llm)(?![-\w])[\s:=]*([\s\S]*)$/i;
+
+/** "!Connect\n  KEY" → "!connect KEY": the form the DM handlers below expect. Pure. */
+function normalizeDmCommand(text) {
+  const raw = String(text ?? '').trim();
+  const m = raw.match(DM_KEY_COMMAND_RE);
+  if (!m) return raw;
+  const rest = m[2].trim().replace(/\s+/g, ' ');
+  return `!${m[1].toLowerCase()} ${rest}`.trimEnd() + (rest ? '' : ' ');
+}
+
 async function handleDM(message) {
-  const content = message.content.trim();
+  const content = normalizeDmCommand(message.content);
 
   if (content.startsWith('!connect ')) {
     const apiKey = content.slice('!connect '.length).trim();
@@ -2928,7 +2970,7 @@ async function handleDM(message) {
 
   if (content.startsWith('!llm ')) {
     const parts = content.slice('!llm '.length).trim().split(/\s+/);
-    const provider = parts[0]?.toLowerCase();
+    const provider = ({ nous: 'hermes' })[parts[0]?.toLowerCase()] ?? parts[0]?.toLowerCase();
     const apiKey = parts[1];
     const model = parts[2] || null; // optional, used for openrouter and hermes
 
@@ -2975,12 +3017,20 @@ async function handleDM(message) {
     return;
   }
 
-  if (content === '!llm-remove' || content.startsWith('!llm-remove ')) {
-    const prov = content.slice('!llm-remove'.length).trim().toLowerCase() || null;
-    deleteUserLlmKey(message.author.id, prov);
-    await message.reply(prov
-      ? `🗑️ Your ${prov} key has been removed.`
-      : '🗑️ All your LLM keys have been removed. The bot will use host keys going forward.');
+  if (content.trim() === '!llm-remove' || content.startsWith('!llm-remove ')) {
+    const arg = content.slice('!llm-remove'.length).trim().toLowerCase();
+    // 'nous' is another name for the stored 'hermes'.
+    const prov = arg ? (({ nous: 'hermes' })[arg] ?? arg) : null;
+    if (prov && !['anthropic', 'gemini', 'openai', 'openrouter', 'hermes'].includes(prov)) {
+      await message.reply('Unknown provider. Use: `anthropic`, `gemini`, `openai`, `openrouter` or `hermes` — or `!llm-remove` alone to remove them all.');
+      return;
+    }
+    const removed = deleteUserLlmKey(message.author.id, prov);
+    await message.reply(!removed
+      ? (prov ? `You had no ${prov} key stored, so nothing was removed.` : 'You had no LLM keys stored, so nothing was removed.')
+      : prov
+        ? `🗑️ Your ${prov} key has been removed.`
+        : '🗑️ All your LLM keys have been removed.');
     return;
   }
 
@@ -3001,6 +3051,13 @@ async function handleDM(message) {
       '📄 Attach a PDF (up to 3, 10 MB each, text-based) and I\'ll read it. While a document is in the conversation, any transfer I start waits for your `!confirm`.\n\n' +
       'Get a Quidli API key at https://connect.quid.li'
     );
+    return;
+  }
+
+  // A key command somewhere other than the start ("hey !connect KEY") would
+  // otherwise go to the model with the key in it.
+  if (KEY_IN_CHANNEL_RE.test(content)) {
+    await message.reply('That looks like a key. Put the command at the start of its own message, e.g. `!connect <key>`. I didn\'t send it anywhere.' + DM_KEY_NOTE);
     return;
   }
 
@@ -3267,9 +3324,12 @@ client.once(Events.ClientReady, (c) => {
   } else {
     console.log('   Mode: respond when @mentioned');
   }
-  // Store the first guild for role lookups
-  activeGuild = c.guilds.cache.first() ?? null;
+  // The home server: HOME_GUILD_ID if set, else the only/first server. Server
+  // tools answer only for it (see requireHomeMember).
+  activeGuild = (HOME_GUILD_ID ? c.guilds.cache.get(HOME_GUILD_ID) : c.guilds.cache.first()) ?? null;
   if (activeGuild) console.log(`   Guild: ${activeGuild.name}`);
+  if (HOME_GUILD_ID && !activeGuild) console.warn(`⚠️  HOME_GUILD_ID ${HOME_GUILD_ID} isn't a server this bot is in. Server tools are off.`);
+  if (!HOME_GUILD_ID && c.guilds.cache.size > 1) console.warn(`⚠️  The bot is in ${c.guilds.cache.size} servers. Set HOME_GUILD_ID in .env to the one whose members it serves; until then it uses ${activeGuild?.name}.`);
   // Re-queue any scheduled drops that survived a restart
   loadPendingDrops();
   // Additive and non-blocking — a failure here leaves the hardcoded tools intact.

@@ -218,6 +218,8 @@ Your users link their own keys to your bot (`!connect`, `!bankr`, `!llm`, `!mind
 
 **Check it's on.** The startup log says `Key storage: encrypted (AES-256-GCM)`. `OFF` means the master key isn't set.
 
+**Keep the bot to your server.** In the Discord Developer Portal, under Bot, turn **Public Bot** off so only you can add it to servers. If it's in more than one server, set `HOME_GUILD_ID` to the one whose members it serves: member lists, presence, message search and presence-based drops only work there, only for members, and search only covers channels the person asking can read.
+
 **You can read your users' keys.** Encryption protects them from anyone who gets the database without the master key. It can't protect them from you, or from anyone who gets into the machine, because the bot needs the real key to act for the user. The bot tells users this when they link a key, and suggests they only link keys to bots they trust.
 
 **Look after the master key.**
