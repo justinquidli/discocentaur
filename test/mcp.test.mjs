@@ -178,3 +178,21 @@ test('invented transaction links are stripped, real ones survive', () => {
   assert.ok(sanitize(`done ${realSol}`, [realSol]).includes(realSol), 'real Solana links survive');
   assert.ok(!sanitize('done https://solscan.io/tx/9zzFAKE11', [realSol]).includes('9zzFAKE11'));
 });
+
+// ── connect_me: private accounts are hidden, but said to exist ───────────────
+test('connect_me says private accounts exist: a count elsewhere, platform names only in a DM', () => {
+  const redact = new Function(`${grab('redactConnectMe')}; return redactConnectMe;`)();
+  const raw = JSON.stringify({ accounts: [
+    { platform: 'bluesky', username: 'secret.bsky.social', exposed: false },
+    { platform: 'phone', socialId: '+33600000000', exposed: false },
+    { platform: 'github', username: 'justinquidli', exposed: true },
+  ] });
+  const group = JSON.parse(redact(raw));
+  assert.deepEqual(group.privateAccounts, { count: 2 });
+  assert.doesNotMatch(JSON.stringify(group), /bluesky|phone|secret|\+336/, 'no private platform or identifier in a group');
+  assert.match(group.note, /Never say an account is not linked/);
+  const dm = JSON.parse(redact(raw, { privateChat: true }));
+  assert.deepEqual(dm.privateAccounts, { count: 2, platforms: ['bluesky', 'phone'] });
+  assert.doesNotMatch(JSON.stringify(dm), /secret\.bsky|\+336/, 'never handles or numbers, even in a DM');
+  assert.equal(JSON.parse(redact(JSON.stringify({ accounts: [{ platform: 'github', exposed: true }] }))).privateAccounts, undefined);
+});

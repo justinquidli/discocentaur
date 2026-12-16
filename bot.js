@@ -219,7 +219,7 @@ Use connect_lookup_exposed when someone asks what accounts a person has linked, 
 - If you have a Discord username but no numeric ID, call connect_lookup_exposed with { type: "discord", username: "<handle>" } to get their numeric ID, then use that for drops.
 
 ## Who the user is (connect_me)
-connect_me returns the profile, scores and linked accounts of whoever's key is being used — so it answers "who am I" and "which account am I acting for". It needs the asker's own Connect key. Only accounts the user has chosen to make public are returned; never speculate about ones that aren't there.
+connect_me returns the profile, scores and linked accounts of whoever's key is being used — so it answers "who am I" and "which account am I acting for". It needs the asker's own Connect key. Only accounts the user has chosen to make public are listed. privateAccounts says how many more are linked but private (in a DM, also which platforms): never tell the user an account isn't linked unless privateAccounts is absent; if it might be one of the private ones, say it isn't public.
 
 ## Identity summary ("tell me about myself", "who am I?")
 When someone asks about themselves — "tell me about myself", "who am I?", "what do you know about me?", "summarize my profile", "based on my socials" — do ALL of the following:
@@ -994,11 +994,24 @@ async function mcpRpc(method, params, apiKey, timeoutMs = 20000) {
 // marked private (exposed: false), their phone number and their email. In a group
 // chat the model would happily read those out. Only pass on what the user chose to
 // expose. Fails closed: if the shape changes, withhold rather than leak.
-function redactConnectMe(text) {
+//
+// The model is still told that private accounts exist, or it reads their absence
+// as "not linked" (it told the owner he had no Bluesky when it was linked but
+// private, 2026-12-16). Elsewhere only the count; in a private chat with the key
+// owner, the platform names too — never handles, numbers or addresses.
+function redactConnectMe(text, { privateChat = false } = {}) {
   try {
     const data = JSON.parse(text);
     if (Array.isArray(data?.accounts)) {
+      const hidden = data.accounts.filter((a) => a?.exposed !== true);
       data.accounts = data.accounts.filter((a) => a?.exposed === true);
+      if (hidden.length) {
+        const platforms = [...new Set(hidden.map((a) => String(a?.platform ?? 'unknown')))];
+        data.privateAccounts = privateChat ? { count: hidden.length, platforms } : { count: hidden.length };
+        data.note = privateChat
+          ? `The user also has ${hidden.length} private linked account(s) on: ${platforms.join(', ')}. They are linked but not public; their handles are not shown. Never say one of these platforms is not linked.`
+          : `The user also has ${hidden.length} private linked account(s), not shown here. Never say an account is not linked: say it isn't public, and that they can ask in a DM or check connect.quid.li.`;
+      }
     }
     return JSON.stringify(data, null, 2);
   } catch {
@@ -1539,7 +1552,7 @@ async function runTool(name, input, {
           result: mcpOut,
         });
       }
-      return name === 'connect_me' ? redactConnectMe(mcpOut) : mcpOut;
+      return name === 'connect_me' ? redactConnectMe(mcpOut, { privateChat: !!isPrivateChat }) : mcpOut;
     } catch (err) {
       // A thrown drop may still have landed; say so next turn rather than nothing.
       if (name === 'connect_drop' && !confirmed) heldOutcomeRecords.push(contextId ?? currentChannelId, formatToolRecord(name, input, { error: err.message }));
