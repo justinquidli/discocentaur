@@ -132,7 +132,7 @@ test('anthropic and connect checks', async () => {
     return reply(200, { result: { content: [{ type: 'text', text: JSON.stringify(tools[params.name]) }] } });
   };
   assert.deepEqual(await checkConnect('k', mcp), { ok: true, username: 'ana', smartSendWallet: '0xabc', lowGas: false });
-  assert.match((await checkConnect('k', async () => reply(401, {}))).why, /connect\.quidli\.xyz\/payouts/);
+  assert.match((await checkConnect('k', async () => reply(401, {}))).why, /connect\.quidli\.xyz\/agents/);
   const noSmartSend = async (url, init) => {
     const { params } = JSON.parse(init.body);
     if (params.name === 'connect_drop_balance') return reply(200, { result: { isError: true, content: [{ type: 'text', text: 'Smart Send not enabled' }] } });
