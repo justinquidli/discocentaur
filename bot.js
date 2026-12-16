@@ -37,6 +37,7 @@ import { appendFileSync } from 'node:fs';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { createAutoUpdater, supervised } from './self-update.js';
+import { startupProblem, isUnset } from './startup-config.js';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
@@ -63,7 +64,7 @@ const {
   BOT_OWNER_ID,                 // Discord user ID of the bot owner — uses host QUIDLI_API_KEY for drops automatically
   BRAVE_SEARCH_API_KEY,         // Brave Search API key for web search tool
   // Multi-LLM provider support
-  DEFAULT_LLM_PROVIDER = 'anthropic', // anthropic | gemini | openai | minds
+  DEFAULT_LLM_PROVIDER = 'anthropic', // anthropic | gemini | openai | hermes | minds
   GEMINI_API_KEY,
   GEMINI_MODEL = 'gemini-2.0-flash',
   OPENAI_API_KEY,
@@ -105,8 +106,15 @@ const {
 const NOUS_API_BASE_URL = 'https://inference-api.nousresearch.com/v1';
 
 
-if (!DISCORD_TOKEN) throw new Error('DISCORD_TOKEN is required');
-if (!ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is required');
+// Needs DISCORD_TOKEN and the key for DEFAULT_LLM_PROVIDER (any of Anthropic,
+// OpenAI, Gemini, Nous Portal). A missing one stops the bot with one line.
+{
+  const problem = startupProblem(process.env);
+  if (problem) {
+    console.error(`\n${problem}\n`);
+    process.exit(1);
+  }
+}
 if (!QUIDLI_API_KEY) console.warn('⚠️  QUIDLI_API_KEY not set — only users with their own linked key can send.');
 
 const ACTIVE_CHANNELS = new Set(
@@ -692,6 +700,7 @@ async function executeConditionalDrop(jobId) {
     let conditionMet = false;
 
     for (let i = 0; i < 5; i++) {
+      if (!anthropic) throw new Error('no Anthropic key on this bot to check the condition');
       const evalRes = await anthropic.messages.create({
         model: CLAUDE_MODEL,
         max_tokens: 1024,
@@ -1723,6 +1732,7 @@ async function runTool(name, input, {
       }
       return JSON.stringify({ error: 'No Quidli API key connected. Sent a DM with setup instructions.' });
     }
+    if (!anthropic) return JSON.stringify({ error: 'Conditional drops need ANTHROPIC_API_KEY on this bot: the condition is checked by Claude. Nothing was scheduled.' });
     if (input.presenceFilter) await requireHomeMember(senderId, currentChannelId);
     const { condition, checkAt, ...dropParams } = input;
     const checkAtMs = new Date(checkAt).getTime();
@@ -1864,10 +1874,12 @@ async function runTool(name, input, {
 // Model calls give up after 2 min and retry once, instead of the SDK default
 // of 10 min × 3 tries — a stalled provider left "Thinking…" up for ages.
 const LLM_TIMEOUT = { timeout: 120_000, maxRetries: 1 };
-const anthropic = new Anthropic({ apiKey: ANTHROPIC_API_KEY, ...LLM_TIMEOUT });
+// null when the host runs on another provider and has no Anthropic key.
+const anthropic = isUnset(ANTHROPIC_API_KEY) ? null : new Anthropic({ apiKey: ANTHROPIC_API_KEY, ...LLM_TIMEOUT });
 
 function getAnthropicClient(userApiKey) {
   if (userApiKey) return new Anthropic({ apiKey: userApiKey, ...LLM_TIMEOUT });
+  if (!anthropic) throw new Error(`This bot has no Claude key. DM me \`!llm anthropic <key>\` to use your own, or say "switch to ${DEFAULT_LLM_PROVIDER}".`);
   return anthropic;
 }
 
@@ -2545,6 +2557,12 @@ async function handleMessage(message) {
     }
     if (switchTarget === 'hermes' && !NOUS_API_KEY && !getUserLlmKeyFor(message.author.id, 'hermes')) {
       await message.reply('⚠️ `NOUS_API_KEY` is not set in `.env`, and you don\'t have a personal Hermes key connected. DM me `!llm hermes <key>` (get one at portal.nousresearch.com).').catch(() => {});
+      return;
+    }
+
+    if (switchTarget === 'anthropic' && !anthropic
+      && !getUserLlmKeyFor(message.author.id, 'anthropic') && !getUserLlmKeyFor(message.author.id, 'openrouter')) {
+      await message.reply('⚠️ `ANTHROPIC_API_KEY` is not set in `.env`, and you don\'t have a personal Claude key connected. DM me `!llm anthropic <key>` (get one at console.anthropic.com).').catch(() => {});
       return;
     }
 
@@ -3276,6 +3294,7 @@ const client = new Client({
 client.once(Events.ClientReady, (c) => {
   const defaultModel = DEFAULT_LLM_PROVIDER === 'gemini' ? GEMINI_MODEL
     : DEFAULT_LLM_PROVIDER === 'openai' ? OPENAI_MODEL
+    : DEFAULT_LLM_PROVIDER === 'hermes' ? NOUS_MODEL
     : CLAUDE_MODEL;
   console.log(`✅ Claudetaur ready — logged in as ${c.user.tag}`);
   console.log(`   Default LLM: ${DEFAULT_LLM_PROVIDER} (${defaultModel})`);
@@ -3292,6 +3311,7 @@ client.once(Events.ClientReady, (c) => {
   mcpCallTool('connect_get_chains', {}, QUIDLI_API_KEY)
     .then((out) => { const w = defaultChainWarning(DEFAULT_CHAIN_INFO, JSON.parse(out)?.chains); if (w) console.warn(`⚠️  ${w}`); })
     .catch(() => {});
+  if (!anthropic) console.log('   Claude: no ANTHROPIC_API_KEY (users can link their own with !llm anthropic <key>; conditional drops are off)');
   if (GEMINI_API_KEY) console.log(`   Gemini: ${GEMINI_MODEL} ✓`);
   if (OPENAI_API_KEY) console.log(`   OpenAI: ${OPENAI_MODEL} ✓`);
   if (NOUS_API_KEY) console.log(`   Hermes: ${NOUS_MODEL} ✓ (via Nous Portal — 200+ models, per-user override with !llm hermes <key> <model>)`);
@@ -3401,4 +3421,12 @@ client.on(Events.Error, (err) => console.error('[discord] client error:', err?.m
 shutdown.onStop(() => client.destroy());
 shutdown.install();
 
-client.login(DISCORD_TOKEN);
+client.login(DISCORD_TOKEN).catch((err) => {
+  const why = err?.code === 'TokenInvalid'
+    ? 'Discord rejected DISCORD_TOKEN. Copy it again from the Bot page (Reset Token), or run `npm run setup`.'
+    : /disallowed intents/i.test(err?.message ?? '')
+      ? 'Discord refused the bot\'s intents. Turn on Message Content, Server Members and Presence under Bot → Privileged Gateway Intents, or run `npm run setup`.'
+      : `Could not log in to Discord: ${err?.message ?? err}`;
+  console.error(`\n${why}\n`);
+  process.exit(1);
+});

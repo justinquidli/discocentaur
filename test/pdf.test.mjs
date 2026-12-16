@@ -233,6 +233,7 @@ function buildRunTool() {
     db: { prepare: () => ({ run: () => calls.push({ tool: 'db-write' }), all: () => [], get: () => null }) },
     scheduleDropJob: () => {},
     executeConditionalDrop: () => {},
+    anthropic: {}, // the host's Claude client; null when the bot has no ANTHROPIC_API_KEY
     client: { users: { fetch: async () => null }, channels: { fetch: async () => null } },
     worldGate: { configured: true },
     payoutApprover: {
@@ -282,6 +283,14 @@ for (const [tool, input] of Object.entries(moneyInputs)) {
     assert.equal(calls.length, 1, 'confirmed call executes');
   });
 }
+
+test('conditional_drop with no host Anthropic key says so and stores nothing', async () => {
+  const { runTool, calls, deps } = buildRunTool();
+  const tool = new Function(...Object.keys(deps), `${runToolSrc}\nreturn runTool;`)(...Object.values({ ...deps, anthropic: null }));
+  const out = JSON.parse(await tool('conditional_drop', moneyInputs.conditional_drop, { senderId: 'u1', senderApiKey: 'k', confirmed: true }));
+  assert.match(out.error, /^Conditional drops need ANTHROPIC_API_KEY on this bot.*Nothing was scheduled\.$/);
+  assert.deepEqual(calls, [], 'nothing stored');
+});
 
 test('payout proposes, posts the split, and asks World ID — never !confirm', async () => {
   const { runTool, calls, deps } = buildRunTool();
