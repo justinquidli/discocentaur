@@ -286,3 +286,38 @@ test('restart only where something brings the bot back', () => {
   assert.equal(supervised({ AUTO_UPDATE_RESTART: 'exit' }), true);
   assert.equal(supervised({ pm_id: '0', AUTO_UPDATE_RESTART: 'never' }), false);
 });
+
+test('releases come only from the remote the branch tracks, never another remote\'s tags', async () => {
+  const r = setup();
+  try {
+    // A second repository with a much newer tag, added as `origin` — like Labr's
+    // box, which keeps DiscoCentaur as origin and labr-bot as `labr`.
+    const foreign = join(r.root, 'foreign.git');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', foreign]);
+    const fdev = join(r.root, 'fdev');
+    execFileSync('git', ['clone', '-q', foreign, fdev]);
+    sh(fdev, 'checkout', '-q', '-b', 'main');
+    writeFileSync(join(fdev, 'bot.js'), 'console.log("foreign");\n');
+    sh(fdev, 'add', 'bot.js'); sh(fdev, 'commit', '-q', '-m', 'foreign'); sh(fdev, 'tag', '-a', 'v9.0.0', '-m', 'not ours');
+    sh(fdev, 'push', '-q', 'origin', 'main', '--tags');
+    sh(r.host, 'remote', 'rename', 'origin', 'labr');
+    sh(r.host, 'remote', 'add', 'origin', foreign);
+    sh(r.host, 'fetch', '-q', '--tags', 'origin'); // foreign tags already present locally, too
+    r.release('v1.1.0', 'ours');
+    const out = await runUpdate({ dir: r.host, run: runner().run });
+    assert.equal(out.code, EXIT.UPDATED, out.message);
+    assert.equal(out.to, 'v1.1.0');
+    assert.match(fileOf(r.host), /v1\.1\.0/);
+  } finally { r.done(); }
+});
+
+test('ls-remote tags resolve to commits, annotated or not', async () => {
+  const r = setup();
+  try {
+    r.release('v1.1.0', 'r');
+    const { parseLsRemoteTags } = await import('../self-update.js');
+    const tags = parseLsRemoteTags('aaaa'.repeat(10) + '\trefs/tags/v1.0.0\n' + 'bbbb'.repeat(10) + '\trefs/tags/v1.0.0^{}\n' + 'cccc'.repeat(10) + '\trefs/tags/v1.1.0\n');
+    assert.equal(tags.get('v1.0.0'), 'bbbb'.repeat(10), 'annotated tags resolve to their commit');
+    assert.equal(tags.get('v1.1.0'), 'cccc'.repeat(10));
+  } finally { r.done(); }
+});
