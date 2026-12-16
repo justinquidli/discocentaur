@@ -106,7 +106,7 @@ export function createBankrThreads({ ttlMs = 4 * 60 * 60 * 1000, now = () => Dat
 
 // ─── Swap via Bankr, funded from Connect ─────────────────────────────────────
 // Connect can't swap, so a swap runs in the Bankr wallet. By default the sell
-// side comes from the user's Connect wallet and the proceeds go back
+// side comes from the user's Agent wallet and the proceeds go back
 // there:
 //   0. resolve recipients to wallets (if any)            — nothing moved yet
 //   1. read both wallets; stop if Bankr has no gas or the source lacks funds
@@ -267,9 +267,9 @@ export async function bankrSwapAndDrop(input, deps, {
   try {
     cBal = await getConnectBalance(chainId);
     connectAddress = cBal?.walletAddress;
-    if (!EVM_ADDR_RE.test(connectAddress ?? '')) throw new Error('no Connect wallet address in the balance response');
+    if (!EVM_ADDR_RE.test(connectAddress ?? '')) throw new Error('no Agent wallet address in the balance response');
   } catch (err) {
-    return done('failed', `Could not read the Connect wallet, nothing was moved: ${err.message}`, { stage: 'preflight' });
+    return done('failed', `Could not read the Agent wallet, nothing was moved: ${err.message}`, { stage: 'preflight' });
   }
   try {
     bPort = await bankrPortfolio(chain, bankrKey, http);
@@ -291,16 +291,16 @@ export async function bankrSwapAndDrop(input, deps, {
   let sellDecimals, sellRaw;
   const cSell = connectAsset(cBal, sellToken);
   if (source === 'connect') {
-    if (!cSell) return done('refused', `Your Connect wallet (${connectAddress}) has none of that token on ${chain}. Nothing was moved.`, { stage: 'funds' });
+    if (!cSell) return done('refused', `Your Agent wallet (${connectAddress}) has none of that token on ${chain}. Nothing was moved.`, { stage: 'funds' });
     sellDecimals = Number(cSell.decimals);
     sellRaw = parseUnits(input.sellAmount, sellDecimals);
     if (sellRaw <= 0n) return done('refused', 'sellAmount rounds to zero for this token.');
     const have = BigInt(cSell.balanceInWei ?? '0');
     if (have < sellRaw) {
-      return done('refused', `Your Connect wallet has ${formatUnits(have, sellDecimals)} ${cSell.symbol ?? ''}, less than ${input.sellAmount}. Nothing was moved.`.replace(/\s+/g, ' '), { stage: 'funds' });
+      return done('refused', `Your Agent wallet has ${formatUnits(have, sellDecimals)} ${cSell.symbol ?? ''}, less than ${input.sellAmount}. Nothing was moved.`.replace(/\s+/g, ' '), { stage: 'funds' });
     }
     if (!sellNative && connectBalanceOf(cBal, 'native') === 0n) {
-      return done('refused', `Your Connect wallet has no ${nativeSym} on ${chain} for gas. Nothing was moved.`, { stage: 'funds' });
+      return done('refused', `Your Agent wallet has no ${nativeSym} on ${chain} for gas. Nothing was moved.`, { stage: 'funds' });
     }
   }
   note('preflight', true, `Connect ${connectAddress}, Bankr ${bankrAddress}, Bankr gas ${formatUnits(bankrNative, 18)} ${nativeSym}`);
@@ -323,14 +323,14 @@ export async function bankrSwapAndDrop(input, deps, {
     if (buyBefore + minOut < need) {
       return done('refused',
         `Not enough: sending ${perHuman} ${sym} to ${payees.length} recipient${payees.length === 1 ? '' : 's'} needs ${formatUnits(need, d)} ${sym}. ` +
-        `Your Connect wallet has ${formatUnits(buyBefore, d)} and swapping ${input.sellAmount} is only guaranteed to return ${formatUnits(minOut, d)}. ` +
+        `Your Agent wallet has ${formatUnits(buyBefore, d)} and swapping ${input.sellAmount} is only guaranteed to return ${formatUnits(minOut, d)}. ` +
         'Swap more and ask again. Nothing was moved.', { stage: 'amount' });
     }
     note('amount_check', true, `need ${formatUnits(need, d)} ${sym}; have ${formatUnits(buyBefore, d)} + swap ≥${pq.json.minBuyAmount}`);
   }
 
   // Where the sell funds are, for every message after step 2.
-  let where = source === 'connect' ? 'in your Connect wallet' : 'in your Bankr wallet';
+  let where = source === 'connect' ? 'in your Agent wallet' : 'in your Bankr wallet';
 
   // ── 2–3. Connect → Bankr ──
   if (source === 'connect') {
@@ -426,7 +426,7 @@ export async function bankrSwapAndDrop(input, deps, {
   let seen = buyBefore;
   while (seen < target) {
     if (now() - started > arrivalTimeoutMs) {
-      return done('partial', `Swapped and sent back, but Connect hasn't shown the ${symbol} yet${payees.length ? ', so nothing was sent to recipients' : ''}. It's in (or about to reach) your Connect wallet.`, { stage: 'connect_arrival', received: receivedHuman, symbol, chainId });
+      return done('partial', `Swapped and sent back, but Connect hasn't shown the ${symbol} yet${payees.length ? ', so nothing was sent to recipients' : ''}. It's in (or about to reach) your Agent wallet.`, { stage: 'connect_arrival', received: receivedHuman, symbol, chainId });
     }
     await wait(pollMs);
     try { seen = connectBalanceOf(await getConnectBalance(chainId), buyToken); } catch { /* keep waiting */ }
@@ -435,30 +435,30 @@ export async function bankrSwapAndDrop(input, deps, {
 
   const swapped = `Swapped ${input.sellAmount} ${sellSym} for ${receivedHuman} ${symbol}`.replace(/\s+/g, ' ');
   if (!payees.length) {
-    return done('completed', `${swapped}. It's in your Connect wallet, ready to send.`, { received: receivedHuman, symbol, tokenContract: buyNative ? null : buyToken, chainId });
+    return done('completed', `${swapped}. It's in your Agent wallet, ready to send.`, { received: receivedHuman, symbol, tokenContract: buyNative ? null : buyToken, chainId });
   }
 
   // ── 7. Drop ──
   const per = perRaw ?? receivedRaw / BigInt(payees.length);
-  if (per <= 0n) return done('partial', `${swapped}, but that's too little to split across ${payees.length} people. It's in your Connect wallet.`, { stage: 'drop' });
+  if (per <= 0n) return done('partial', `${swapped}, but that's too little to split across ${payees.length} people. It's in your Agent wallet.`, { stage: 'drop' });
   const total = per * BigInt(payees.length);
   if (seen < total) {
-    return done('partial', `${swapped} and moved it to Connect, but your Connect wallet has ${formatUnits(seen, decimals)} ${symbol}, less than the ${formatUnits(total, decimals)} to send. Nothing was sent to recipients.`, { stage: 'drop', received: receivedHuman, symbol });
+    return done('partial', `${swapped} and moved it to Connect, but your Agent wallet has ${formatUnits(seen, decimals)} ${symbol}, less than the ${formatUnits(total, decimals)} to send. Nothing was sent to recipients.`, { stage: 'drop', received: receivedHuman, symbol });
   }
   let dropped;
   try {
     dropped = await drop({ recipients: payees, amountInWeiPerRecipient: per.toString(), chainId, tokenContract: buyNative ? null : buyToken });
   } catch (err) {
-    return done('unknown', `${swapped} and moved it to Connect; the send failed or timed out (${err.message.slice(0, 200)}). It may still land — check your Connect wallet before asking again.`, { stage: 'drop' });
+    return done('unknown', `${swapped} and moved it to Connect; the send failed or timed out (${err.message.slice(0, 200)}). It may still land, so check your Agent wallet before asking again.`, { stage: 'drop' });
   }
   if (!dropped?.transferHash) {
-    return done('partial', `${swapped} and moved it to Connect; the send did not go through (${String(dropped?.error ?? dropped?.message ?? 'no transfer hash').slice(0, 200)}). The ${symbol} is in your Connect wallet.`, { stage: 'drop', dropResult: dropped });
+    return done('partial', `${swapped} and moved it to Connect; the send did not go through (${String(dropped?.error ?? dropped?.message ?? 'no transfer hash').slice(0, 200)}). The ${symbol} is in your Agent wallet.`, { stage: 'drop', dropResult: dropped });
   }
   if (dropped.explorerUrl) explorerUrls.push(dropped.explorerUrl);
   steps.push({ step: 'drop', ok: true, hash: dropped.transferHash, ...(dropped.explorerUrl ? { explorerUrl: dropped.explorerUrl } : {}) });
   const left = seen - total;
   return done('completed',
     `${swapped} and sent ${formatUnits(per, decimals)} ${symbol} each to ${payees.length} recipient${payees.length === 1 ? '' : 's'} ` +
-    `(${formatUnits(total, decimals)} total). About ${formatUnits(left, decimals)} ${symbol} is left in your Connect wallet.`,
+    `(${formatUnits(total, decimals)} total). About ${formatUnits(left, decimals)} ${symbol} is left in your Agent wallet.`,
     { received: receivedHuman, perRecipient: formatUnits(per, decimals), totalSent: formatUnits(total, decimals), leftInConnect: formatUnits(left, decimals), symbol, dropResult: dropped });
 }

@@ -145,7 +145,7 @@ export const MIN_SOL_LAMPORTS = 10_000_000n; // 0.01 SOL
 
 export async function checkConnect(key, fetchImpl = fetch, chain = CHAINS.base) {
   const me = await connectTool(key, 'connect_me', {}, fetchImpl);
-  if (me.auth) return { ok: false, why: 'Connect rejected this key. Create one at https://connect.quid.li (API keys).' };
+  if (me.auth) return { ok: false, why: 'Connect rejected this key. Get a new one at https://connect.quidli.xyz/payouts (Enable API access).' };
   if (!me.ok) return { ok: false, why: me.why ?? 'Connect did not answer. Try again in a minute.' };
   const bal = await connectTool(key, 'connect_drop_balance', { chainId: chain.id }, fetchImpl);
   const native = bal.ok ? (bal.data?.assets ?? []).find((a) => a.type === 'native') : null;

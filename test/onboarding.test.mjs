@@ -66,10 +66,11 @@ test('the AI menu offers the five providers, Nous Portal marked free', () => {
 
 test('paste prompts say where to get the key, and that the message is deleted (Telegram) or should be (Discord)', () => {
   const c = pastePrompt('connect', null, 'telegram');
-  assert.match(c, /connect\.quid\.li/);
-  assert.match(c, /Enable API access/);
-  assert.match(c, /fund/);
-  assert.match(c, /Paste it here/);
+  assert.match(c, /1\. Go to https:\/\/connect\.quidli\.xyz\/payouts and tap Enable API access/);
+  assert.match(c, /2\. Turn on Enable payouts/);
+  assert.match(c, /3\. Add tokens and gas to your Agent wallet/);
+  assert.doesNotMatch(c, /Smart Send|Connect wallet/);
+  assert.match(c, /Then paste your key here/);
   assert.match(c, /delete your message right after/);
   assert.match(pastePrompt('connect', null, 'discord'), /Discord won't let me delete it/);
   for (const ch of AI_CHOICES) assert.ok(pastePrompt('ai', ch.id, 'telegram').includes(ch.where), ch.id);
@@ -129,7 +130,7 @@ const allText = (out) => (out?.views ?? []).map((v) => v.text).join('\n');
 test('paste to link: Connect key, valid', async () => {
   const h = harness({ results: { connect: { ok: true, username: 'ana', smartSendWallet: '0xabc' } } });
   const prompt = await h.flow.press('1', 'setup:connect');
-  assert.match(prompt.text, /Paste it here/);
+  assert.match(prompt.text, /Then paste your key here/);
   assert.deepEqual(ids(prompt), ['setup:cancel']);
   assert.equal(h.flow.isWaiting('1'), true);
   const out = await h.flow.receive('1', `  ${KEY}\n`, { scrub: h.scrub(true) });
@@ -146,10 +147,10 @@ test('paste to link: Connect key, valid', async () => {
   assert.equal(await h.flow.receive('1', 'send 5 usdc to bob'), null, 'the next message is just a message');
 });
 
-test('paste to link: Connect without API access says to enable it', async () => {
+test('paste to link: Connect without payouts on says to turn on Enable payouts', async () => {
   const h = harness({ results: { connect: { ok: true, username: null, smartSendWallet: null } } });
   await h.flow.press('1', 'setup:connect');
-  assert.match(allText(await h.flow.receive('1', KEY)), /Enable API access at https:\/\/connect\.quid\.li/);
+  assert.match(allText(await h.flow.receive('1', KEY)), /turn on Enable payouts at https:\/\/connect\.quidli\.xyz\/payouts and add tokens and gas to your Agent wallet/);
 });
 
 test('paste to link: each AI provider, checked and stored with its provider', async () => {

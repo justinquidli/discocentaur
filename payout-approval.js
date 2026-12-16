@@ -72,7 +72,7 @@ export function createPayoutApprover({
         result = await track(execute({ label }));
       } catch (e) {
         // A throw after the child started may still have paid: report unknown, never "nothing paid".
-        result = { status: 'unknown', error: `payout run threw (${String(e?.message ?? e).slice(0, 200)}) — check the Connect wallet before asking again` };
+        result = { status: 'unknown', error: `payout run threw (${String(e?.message ?? e).slice(0, 200)}). Check the Agent wallet before asking again` };
       }
       try { audit({ event: 'payout_result', ts: new Date().toISOString(), label, planHash, senderId, sub: outcome.approver.sub, status: result.status, txHashes: result.txHashes ?? [] }); } catch { /* result is already known */ }
       return say({ ok: result.status === 'ok', executed: !!result.executed, status: result.status, result, text: formatPayoutResult(result, label) });

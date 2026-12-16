@@ -78,7 +78,7 @@ export function balanceChain(named, defaultChain) {
 }
 
 /** The !balance reply, from a connect_drop_balance result. Only ever sent in a DM. */
-export function formatBalance(bal, chain, { who = 'Your Connect wallet' } = {}) {
+export function formatBalance(bal, chain, { who = 'Your Agent wallet' } = {}) {
   const addr = bal?.walletAddress;
   const assets = (Array.isArray(bal?.assets) ? bal.assets : []).filter((a) => big(a?.balanceInWei) > 0n);
   // Native first, then the rest by name.

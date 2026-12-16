@@ -306,7 +306,7 @@ test('final send throws → unknown', async () => {
   const { run } = world({ payDrop: () => { throw new Error('timeout'); } });
   const r = await run({ recipients: TWO, sendAll: true });
   assert.equal(r.status, 'unknown');
-  assert.match(r.message, /check your Connect wallet/);
+  assert.match(r.message, /check your Agent wallet/);
 });
 
 test('unresolvable recipient → refused before any call', async () => {

@@ -4,7 +4,7 @@
  * Features:
  * - Claude assistant with per-channel conversation history
  * - Quidli Connect API: lookup wallet addresses for Discord users
- * - Per-user Quidli API keys: DM !connect YOUR_KEY to use your own Connect wallet
+ * - Per-user Quidli API keys: DM !connect YOUR_KEY to use your own Agent wallet
  */
 
 import 'dotenv/config';
@@ -194,7 +194,7 @@ async function solanaSendCheck(input, apiKey) {
   let need = 0n;
   try { need = BigInt(input?.amountInWeiPerRecipient ?? 0) * BigInt(Array.isArray(input?.recipients) ? input.recipients.length : 1); } catch {}
   const fee = solanaFeeCheck({ bal, tokenContract: input?.tokenContract, need, recipients: input?.recipients?.length ?? 1, addr });
-  return { problem: fee.problem ? `⚠️ Not sent: your Connect wallet on Solana ${fee.problem}` : null, note: fee.note, addr };
+  return { problem: fee.problem ? `⚠️ Not sent: your Agent wallet on Solana ${fee.problem}` : null, note: fee.note, addr };
 }
 if (DEFAULT_CHAIN_WARNING) console.warn(`⚠️  ${DEFAULT_CHAIN_WARNING}`);
 const repeatGuard = createRepeatGuard();
@@ -207,8 +207,14 @@ You are DiscoCentaur, a Discord bot that sends crypto tokens to people using Qui
 - Only ask the user for more info after you've exhausted all tool options.
 - Be concise. One sentence for success, one sentence for failure.
 
+## Connect setup (use these words)
+- Sends come from the user's Agent wallet. Call it the Agent wallet, never "Smart Send" or "Connect wallet". On Solana their Personal and Agent wallet share one address.
+- To send, a user needs three things at https://connect.quidli.xyz/payouts: 1. tap Enable API access (that makes their API key), 2. turn on Enable payouts, 3. add tokens and gas to their Agent wallet. A chain without payouts support needs a delegation set under Spending caps instead.
+- Trust attestations also need the Enable trust attestations switch on that page, plus ETH on Base for gas.
+- If a send fails because payouts are off or the Agent wallet is short, name the missing step.
+
 ## Checking balance (connect_drop_balance)
-- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Connect wallet.
+- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Agent wallet.
 - Balances come back as balanceInWei with a decimals field — divide before showing a human number, and use the symbol from the response.
 - Before a drop that looks large, or after a drop fails for funding reasons, check the balance and say plainly what's short — the token or the gas.
 - Do NOT check balance before every routine drop; it's an extra call and most drops are fine.
@@ -224,7 +230,7 @@ You are DiscoCentaur, a Discord bot that sends crypto tokens to people using Qui
 - If a send repeats one that just went through (same person, amount and token), don't ask whether to send again: call connect_drop as asked. The bot holds a repeat itself and posts the details with a !confirm code, so the user confirms once. Just say it's waiting for their confirmation.
 - Never reuse a token contract address across chains. The USDC address on Base is not USDC anywhere else.
 - After success, show the explorer link the drop tool returns (explorerUrl). Do not construct one yourself — it differs per chain, and a link you invent will be stripped before the user sees it.
-- If a Telegram username genuinely can't be resolved (no numeric ID available), tell the user exactly that — ask if they have the person's numeric Telegram ID, or offer to send to another of their accounts on a platform connect_drop accepts, or have the person connect at https://connect.quid.li (the ONLY correct URL — never invent or guess a different domain).
+- If a Telegram username genuinely can't be resolved (no numeric ID available), tell the user exactly that — ask if they have the person's numeric Telegram ID, or offer to send to another of their accounts on a platform connect_drop accepts, or have the person connect at https://connect.quidli.xyz (the ONLY correct URL — never invent or guess a different domain).
 - Use EXACTLY one of "id" or "username" per recipient, never both.
 
 ## Looking up wallets (connect_lookup)
@@ -272,11 +278,11 @@ Use web_search for any real-world facts: prices, scores, event results, news. Al
 
 ## Linking or replacing keys
 - Every key command is handled by the bot itself in a DM and never reaches you, so you can't see whether a key was sent. Never ask anyone to paste a key into the conversation, and never suggest posting one in a server channel.
-- "Key", "API key", "my key" or "a new key" with no service named means the Quidli Connect key: DM me \`!connect <key>\` (keys at connect.quid.li). Sending it again replaces the old one; \`!revoke\` removes it.
+- "Key", "API key", "my key" or "a new key" with no service named means the Quidli Connect key: DM me \`!connect <key>\` (keys at connect.quidli.xyz/payouts, Enable API access). Sending it again replaces the old one; \`!revoke\` removes it.
 - Point to another service's key command only when the user names that service: Bankr → \`!bankr <key>\`, an AI provider → \`!llm <provider> <key>\`, Minds → \`!minds <key>\`. If it's unclear which one they mean, ask. \`!setup\` walks a newcomer through all of them.
 
 ## Swaps (bankr_swap_and_drop)
-Every swap, buy or sell goes through bankr_swap_and_drop — including "swap 5 USDC to HOME and send it to the group". By default it takes the sell tokens from the user's Connect wallet, swaps them in their Bankr wallet, and brings the result back to Connect. With recipients it then sends them the amount asked for; without, the tokens wait in Connect for a later send.
+Every swap, buy or sell goes through bankr_swap_and_drop — including "swap 5 USDC to HOME and send it to the group". By default it takes the sell tokens from the user's Agent wallet, swaps them in their Bankr wallet, and brings the result back to Connect. With recipients it then sends them the amount asked for; without, the tokens wait in Connect for a later send.
 - Only use source="bankr" when the user says to use funds already in their Bankr wallet.
 - Resolve recipients first the usual way (discord_get_role_members or discord_search_messages for "everyone" — this tool takes an explicit recipients list, not presenceFilter), excluding the requester unless they asked to be included. Omit recipients when the user only asked to swap.
 - Tokens must be contract addresses on that chain, or "native". USDC on Base is 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913. For anything else ask bankr_agent for the contract address (e.g. "what is the contract address of HOME on Base"). If the symbol is ambiguous, ask the user — look-alike tokens exist.
@@ -290,7 +296,7 @@ Every swap, buy or sell goes through bankr_swap_and_drop — including "swap 5 U
 ## Bankr (bankr_agent)
 - Bankr's key is linked with !bankr in a DM (see Linking or replacing keys); only bring it up when the user is talking about Bankr. If the user says they linked it, just call the Bankr tool — its result says whether a key is linked. A bare !bankr in DM shows the user their link status.
 Bankr is a separate crypto agent with its own wallet per user. Use bankr_agent for market questions (token prices, research, contract addresses) and the user's Bankr wallet balance. It needs the user's own Bankr key (DM !bankr <key>); if it says none is linked, tell them how.
-- Quidli Connect (connect_drop) and Bankr are separate wallets. "My balance" means Connect unless the user says Bankr.
+- Quidli Connect (connect_drop) and Bankr are separate wallets. "My balance" means the Agent wallet on Connect unless the user says Bankr.
 - Swaps never go through bankr_agent — use bankr_swap_and_drop. For PAYING people, prefer connect_drop: Connect reaches anyone on the platforms connect_drop lists and creates a wallet if needed. Bankr can only pay recipients who already have a Bankr account and fails otherwise. Use Bankr for a transfer only when the user asks for Bankr explicitly or gives a wallet address and wants it sent from their Bankr wallet.
 - To swap and then send the result to people, use bankr_swap_and_drop instead of chaining tools yourself.
 - One clear instruction per call with explicit amounts, token and chain. Bankr has a $0.05 minimum transfer.
@@ -1046,7 +1052,7 @@ function redactConnectMe(text, { privateChat = false } = {}) {
         data.privateAccounts = privateChat ? { count: hidden.length, platforms } : { count: hidden.length };
         data.note = privateChat
           ? `The user also has ${hidden.length} private linked account(s) on: ${platforms.join(', ')}. They are linked but not public; their handles are not shown. Never say one of these platforms is not linked.`
-          : `The user also has ${hidden.length} private linked account(s), not shown here. Never say an account is not linked: say it isn't public, and that they can ask in a DM or check connect.quid.li.`;
+          : `The user also has ${hidden.length} private linked account(s), not shown here. Never say an account is not linked: say it isn't public, and that they can ask in a DM or check connect.quidli.xyz.`;
       }
     }
     return JSON.stringify(data, null, 2);
@@ -1298,7 +1304,7 @@ const tools = [
   // MCP server as connect_scores_batch, discovered at startup. See registerMcpTools().
   {
     name: 'bankr_swap_and_drop',
-    description: 'Swap tokens for the user. Connect can\'t swap, so this sends the sell amount from the user\'s Connect wallet to their Bankr wallet, swaps there, sends everything the swap returned back to Connect, and then — if recipients are given — sends them exactly amountPerRecipient each (or everything the swap returned, only with sendAll). With no recipients the tokens stay in Connect, ready to send. Use it for EVERY swap/buy/sell request unless the user says to use funds already in Bankr (then source="bankr"). Runs every step itself and stops safely if one fails — never call bankr_agent or connect_drop for the same request. Takes 1–3 minutes. Tokens must be contract addresses on that chain ("native" for ETH/POL); never guess one.',
+    description: 'Swap tokens for the user. Connect can\'t swap, so this sends the sell amount from the user\'s Agent wallet to their Bankr wallet, swaps there, sends everything the swap returned back to Connect, and then — if recipients are given — sends them exactly amountPerRecipient each (or everything the swap returned, only with sendAll). With no recipients the tokens stay in Connect, ready to send. Use it for EVERY swap/buy/sell request unless the user says to use funds already in Bankr (then source="bankr"). Runs every step itself and stops safely if one fails — never call bankr_agent or connect_drop for the same request. Takes 1–3 minutes. Tokens must be contract addresses on that chain ("native" for ETH/POL); never guess one.',
     input_schema: {
       type: 'object',
       properties: {
@@ -1306,8 +1312,8 @@ const tools = [
         buyToken: { type: 'string', description: 'Contract address of the token to buy, or "native".' },
         sellAmount: { type: 'string', description: 'Human-readable amount to sell, e.g. "5" for 5 USDC.' },
         chain: { type: 'string', enum: ['base', 'mainnet', 'polygon', 'arbitrum'], description: 'Chain for every step. Default base.' },
-        recipients: { type: 'array', items: RECIPIENT_SCHEMA, description: 'Optional. Who receives the bought tokens. Omit to keep them in the Connect wallet. Exclude the requester unless they asked to be included.' },
-        amountPerRecipient: { type: 'string', description: 'Exact amount of buyToken each recipient gets, human-readable (e.g. "500"). Required with recipients unless sendAll is true. The Connect wallet\'s existing balance counts toward it; whatever is left stays in Connect.' },
+        recipients: { type: 'array', items: RECIPIENT_SCHEMA, description: 'Optional. Who receives the bought tokens. Omit to keep them in the Agent wallet. Exclude the requester unless they asked to be included.' },
+        amountPerRecipient: { type: 'string', description: 'Exact amount of buyToken each recipient gets, human-readable (e.g. "500"). Required with recipients unless sendAll is true. The Agent wallet\'s existing balance counts toward it; whatever is left stays in Connect.' },
         sendAll: { type: 'boolean', description: 'Only when the user explicitly asked to send everything the swap returns, split evenly. Never use it to "top up" or "finish" a send of a specific amount.' },
         source: { type: 'string', enum: ['connect', 'bankr'], description: 'Where the sell tokens come from. Default "connect". Use "bankr" only when the user says to use their Bankr funds.' },
         slippageBps: { type: 'number', description: 'Optional slippage tolerance in bps (default 500).' },
@@ -1498,7 +1504,7 @@ async function runTool(name, input, {
     }
     const isOwner = BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID);
     const keyToUse = senderApiKey || (isOwner ? QUIDLI_API_KEY : null);
-    if (!keyToUse) return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quid.li, then DM me `!connect <your-key>` to link it.' + hostKeyOwnerNote();
+    if (!keyToUse) return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quidli.xyz/payouts (Enable API access), then DM me `!connect <your-key>` to link it.' + hostKeyOwnerNote();
     if (!confirmed) {
       const held = heldActions.hold({ tool: name, input, senderId, channelId: currentChannelId, contextId });
       if (held.error) return JSON.stringify({ status: 'refused', executed: false, error: held.error });
@@ -1595,7 +1601,7 @@ async function runTool(name, input, {
       if (name === 'connect_drop' && !confirmed) heldOutcomeRecords.push(contextId ?? currentChannelId, formatToolRecord(name, input, { error: err.message }));
       if (keyToUse) throw err;
       const reason = mcpFailureReason(err);
-      if (reason === 'auth') return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quid.li, then DM me `!connect <your-key>` to link it. Takes a minute, and it only has to be done once.' + hostKeyOwnerNote();
+      if (reason === 'auth') return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quidli.xyz/payouts (Enable API access), then DM me `!connect <your-key>` to link it. Takes a minute, and it only has to be done once.' + hostKeyOwnerNote();
       if (reason === 'quota') return 'Error: Connect is rate-limiting anonymous requests right now. Tell the user, in your own words: linking their own Quidli key gives them their own quota and avoids this.';
       throw err;
     }
@@ -1733,7 +1739,7 @@ async function runTool(name, input, {
       if (senderUser) {
         senderUser.send(
           'To schedule conditional drops, connect your Quidli account first.\n\n' +
-          'Get your API key at https://connect.quid.li, then DM me:\n`!connect <your-api-key>`'
+          'Get your API key at https://connect.quidli.xyz/payouts (tap Enable API access), then DM me:\n`!connect <your-api-key>`'
         ).catch(() => {});
       }
       return JSON.stringify({ error: 'No Quidli API key connected. Sent a DM with setup instructions.' });
@@ -1775,7 +1781,7 @@ async function runTool(name, input, {
     const isOwner = BOT_OWNER_ID && senderId === BOT_OWNER_ID;
     const keyToUse = senderApiKey || (isOwner ? QUIDLI_API_KEY : null);
     if (!keyToUse) {
-      if (senderUser) senderUser.send('To create watchers, connect your Quidli account first.\n\nGet your API key at https://connect.quid.li, then DM me:\n`!connect <your-api-key>`').catch(() => {});
+      if (senderUser) senderUser.send('To create watchers, connect your Quidli account first.\n\nGet your API key at https://connect.quidli.xyz/payouts (tap Enable API access), then DM me:\n`!connect <your-api-key>`').catch(() => {});
       return JSON.stringify({ error: 'No Quidli API key connected. Sent a DM with setup instructions.' });
     }
     const watcherId = crypto.randomUUID();
@@ -1859,7 +1865,7 @@ async function runTool(name, input, {
       if (senderUser) {
         senderUser.send(
           'To schedule token drops, you need to connect your Quidli account first.\n\n' +
-          'Get your API key at https://connect.quid.li, then DM me:\n`!connect <your-api-key>`'
+          'Get your API key at https://connect.quidli.xyz/payouts (tap Enable API access), then DM me:\n`!connect <your-api-key>`'
         ).catch(() => {});
       }
       return JSON.stringify({ error: 'User has no Quidli API key connected. Sent them a DM with setup instructions.' });
@@ -2697,10 +2703,10 @@ async function handleMessage(message) {
   const senderName = message.member?.displayName ?? message.author.username;
   const senderApiKey = getUserApiKey(message.author.id);
   const walletNote = senderApiKey
-    ? '[User has a personal Quidli API key connected — drops will use their Connect wallet]'
+    ? '[User has a personal Quidli API key connected — drops will use their Agent wallet]'
     : isOwner
-      ? '[User is the bot owner — drops will use the host Connect wallet]'
-      : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me \`!connect <your-api-key>\` to link their Quidli account (get a key at connect.quid.li). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
+      ? '[User is the bot owner — drops will use the host\'s Agent wallet]'
+      : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me \`!connect <your-api-key>\` to link their Quidli account (get a key at connect.quidli.xyz/payouts, Enable API access). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
   const now = new Date();
   const timeContext = `[Current date and time: ${now.toUTCString()} | Local ISO: ${now.toISOString()}]`;
   // ── Documents ────────────────────────────────────────────────────────────────
@@ -3106,10 +3112,11 @@ async function handleDM(message) {
     if (!encKey) return refuseUnencrypted(message);
     setUserApiKey(message.author.id, apiKey);
     await message.reply(
-      '✅ Connected! Drops will now use your Connect wallet.\n\n' +
-      '⚠️ Your API key only has access to your Connect wallet balance — not your main wallet. ' +
+      '✅ Connected! Drops will now use your Agent wallet.\n\n' +
+      '⚠️ Your API key can only send from your Agent wallet, not your personal wallets. ' +
+      'To send, turn on Enable payouts and add tokens and gas to your Agent wallet at https://connect.quidli.xyz/payouts. ' +
       'Keep only amounts you\'re comfortable with for sending. DM `!revoke` anytime to disconnect, ' +
-      'and you can revoke the key itself at connect.quid.li.\n\n' +
+      'and you can revoke the key itself there.\n\n' +
       HOST_ACCESS_NOTE + DM_KEY_NOTE
     );
     // First setup: ask once. Someone reconnecting keeps what they chose.
@@ -3303,7 +3310,7 @@ async function handleDM(message) {
     await message.reply(
       'Available commands:\n' +
       '`!setup` — first time? Step-by-step setup: link Connect, an AI and Bankr with buttons\n' +
-      '`!connect <your-api-key>` — link your Quidli account so drops use your own Connect wallet\n' +
+      '`!connect <your-api-key>`: link your Quidli account so sends come from your own Agent wallet\n' +
       '`!revoke` — remove your stored API key\n' +
       '`!bankr <bankr-api-key>` — link your Bankr wallet for trading (key from https://bankr.bot/api)\n' +
       '`!bankr-remove` — remove your Bankr key\n' +
@@ -3314,10 +3321,10 @@ async function handleDM(message) {
       '`!minds <builder-api-key>` — connect your Minds agent (key from https://build.hellominds.ai/console)\n' +
       '`!minds <builder-api-key> <mind-name>` — connect a specific Mind if you have more than one\n' +
       '`!minds-remove` — remove your Minds credentials\n' +
-      '`!balance [chain]`: what your Connect wallet holds, including SOL for fees on Solana (default chain if none named)\n' +
+      '`!balance [chain]`: what your Agent wallet holds, including SOL for fees on Solana (default chain if none named)\n' +
       '`!confirm <code>` / `!cancel <code>` — run or drop a transfer held for confirmation (`!confirm` alone lists them)\n\n' +
       '📄 Attach a PDF (up to 3, 10 MB each, text-based) and I\'ll read it. While a document is in the conversation, any transfer I start waits for your `!confirm`.\n\n' +
-      'Get a Quidli API key at https://connect.quid.li'
+      'Get a Quidli API key at https://connect.quidli.xyz/payouts (tap Enable API access).'
     );
     return;
   }
@@ -3504,15 +3511,15 @@ async function handleBalance(message, { chain: named }) {
     const why = !QUIDLI_API_KEY ? ''
       : !BOT_OWNER_ID ? '\n-# This bot has its own Connect key, but BOT_OWNER_ID is empty in its .env, so it pays for nobody. If you run this bot, set it to your Discord user ID and restart.'
       : '\n-# This bot\'s own Connect key only pays for its owner. If you run this bot, BOT_OWNER_ID in its .env must be the ID of the account you post from.';
-    return message.reply(`No Connect key is linked for you. Get one at https://connect.quid.li, then DM me \`!connect <your-key>\`.${why}`);
+    return message.reply(`No Connect key is linked for you. Get one at https://connect.quidli.xyz/payouts (tap Enable API access), then DM me \`!connect <your-key>\`.${why}`);
   }
   let bal;
   try { bal = JSON.parse(await mcpCallTool('connect_drop_balance', { chainId: picked.chain.id }, key)); }
   catch (err) { return message.reply(`⚠️ Couldn't read the balance from Quidli Connect: ${String(err.message).slice(0, 150)}. Try again in a minute.`); }
   if (Number(bal?.httpStatus) >= 400 || !bal?.walletAddress) {
-    return message.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is API access enabled at https://connect.quid.li?`);
+    return message.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Check that Enable payouts is on at https://connect.quidli.xyz/payouts.`);
   }
-  const who = senderApiKey ? 'Your Connect wallet' : 'The bot\'s wallet (your Connect key from setup)';
+  const who = senderApiKey ? 'Your Agent wallet' : 'The bot\'s wallet (your Connect key from setup)';
   await say(formatBalance(bal, picked.chain, { who }));
 }
 
