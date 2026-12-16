@@ -16,6 +16,7 @@
 // (comments, other settings) stays as it is. The old file is kept as a backup.
 
 import { createInterface } from 'node:readline/promises';
+import { nousUserTag } from '../nous-tags.js';
 import { existsSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { spawnSync, spawn } from 'node:child_process';
@@ -222,7 +223,7 @@ export async function checkNous(key, preferred, fetchImpl = fetch) {
     const res = await fetchImpl(`${NOUS}/chat/completions`, {
       method: 'POST',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model, max_tokens: 50, messages: [{ role: 'user', content: 'Call ping.' }], tools: TOOL_PROBE }),
+      body: JSON.stringify({ model, max_tokens: 50, messages: [{ role: 'user', content: 'Call ping.' }], tools: TOOL_PROBE, tags: [nousUserTag(key)] }),
     });
     if (res.status === 401) return { ok: false, why: 'This key was rejected.' };
     let body = {};
