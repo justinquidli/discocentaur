@@ -35,6 +35,7 @@ import { createWorldGate, loadWorldConfig } from './world-id.js';
 import { createPayoutApprover, formatPayoutResult } from './payout-approval.js';
 import { appendFileSync } from 'node:fs';
 import { findPastedSecret, pastedSecretReply } from './pasted-secrets.js';
+import { asksQuestion, createFollowUps } from './follow-up.js';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { createAutoUpdater, supervised } from './self-update.js';
@@ -131,6 +132,7 @@ if (!QUIDLI_API_KEY) console.warn('⚠️  QUIDLI_API_KEY not set — only users
 const ACTIVE_CHANNELS = new Set(
   DISCORD_ACTIVE_CHANNELS.split(',').map((s) => s.trim()).filter(Boolean)
 );
+const followUps = createFollowUps();
 // Who may use the bot at all. Checked once, at the top of onMessageCreate,
 // before every command, DM and chat. Empty = everyone.
 const accessGate = createAccessGate({ allowed: parseAllowedUsers(DISCORD_ALLOWED_USERS, BOT_OWNER_ID) });
@@ -2510,8 +2512,12 @@ async function handleMessage(message) {
   const isMentioned = message.mentions.has(message.client.user);
   const isActiveChannel = ACTIVE_CHANNELS.has(message.channelId);
 
-  // DMs are always engaged; in servers, require a mention or an active channel
-  if (!isDM && !isMentioned && !isActiveChannel) return;
+  // The bot's last answer here asked this person a question: their next plain
+  // message is the answer (follow-up.js). Nobody else's.
+  const isFollowUp = !isDM && !isMentioned && !isActiveChannel && followUps.take(message.channelId, message.author.id);
+
+  // DMs are always engaged; in servers, require a mention, an active channel or a follow-up
+  if (!isDM && !isMentioned && !isActiveChannel && !isFollowUp) return;
 
   if (!isDM && ALLOWED_ROLES.size > 0) {
     const memberRoles = message.member?.roles.cache.map((r) => r.name) ?? [];
@@ -2892,6 +2898,7 @@ async function handleMessage(message) {
     finalText += `\n-# ${modelLabel}`;
     await editor.finalize(finalText);
     documentTaint.tick(contextId);
+    if (!isDM && asksQuestion(accumulated)) followUps.open(message.channelId, message.author.id);
 
   } catch (err) {
     console.error(`[${provider}] error:`, err);
