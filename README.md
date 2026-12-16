@@ -12,7 +12,7 @@ This repo is the code, not a hosted service. Every copy someone runs is a separa
 - **To use it in your own server, run your own copy** ([Setup](#setup)). Your keys then stay on your machine, and member lists, presence and search work for your server.
 - **Whoever runs a copy can read the keys linked to it.** Members link their Connect key (it can send from their wallet), their Bankr key and their AI keys. Encryption doesn't stop the person running the bot from reading them (see [Securing your bot](#securing-your-bot)). Only link your keys to a copy run by you or someone you trust.
 - **The bot's own keys are only for you.** Its AI keys and Connect key work for `BOT_OWNER_ID` and anyone you allow ([Who can use the host's keys](#who-can-use-the-hosts-keys)). Everyone else brings their own.
-- **Keep your copy to your own server**, unless you mean to hold other people's keys for them: turn **Public Bot** off ([Securing your bot](#securing-your-bot)). Opening a bot to many servers also runs into Discord's rules: past 100 servers it needs Discord's verification, and its approval for the member, presence and message-content access this bot uses.
+- **Keep your copy to your own server**, unless you mean to hold other people's keys for them: turn **Public Bot** off ([Securing your bot](#securing-your-bot)). Discord also reviews the member, presence and message-content permissions this bot uses once it reaches 10,000 users.
 
 ## What it can do
 
@@ -69,13 +69,31 @@ The LLM decides when to call tools based on natural language. No commands needed
 
 - Node.js 22+ (uses built-in `node:sqlite`)
 - A Discord bot application
-- An Anthropic API key
+- One AI key: Anthropic, OpenAI, Gemini or Nous Portal. `DEFAULT_LLM_PROVIDER` picks which one the bot runs on. Anthropic is recommended; a free [Nous Portal](https://portal.nousresearch.com) account unlocks tool-calling models at no cost
 - A Quidli Connect API key (from [connect.quid.li](https://connect.quid.li))
 - *(Optional)* Brave Search API key for web search and conditional drops
-- *(Optional)* Gemini, OpenAI, or Nous Portal API keys for multi-LLM switching
-  — a free [Nous Portal](https://portal.nousresearch.com) account unlocks tool-calling models at no cost
+- *(Optional)* More AI keys, to switch providers per channel. Conditional drops need an Anthropic key
 
 ## Setup
+
+### Quick start
+
+```bash
+git clone https://github.com/justinquidli/discocentaur.git
+cd discocentaur
+npm install
+npm run setup
+```
+
+`npm run setup` asks for each key and checks it as you paste it. It turns on the bot's intents,
+finds your Discord user ID, generates `MASTER_ENCRYPTION_KEY`, writes `.env` (readable only by you),
+and prints the invite link. Once the bot joins your server, it sets `HOME_GUILD_ID` to that server
+and offers to start the bot. You only create the Discord application yourself (step 1 below).
+
+Already have a `.env`? Setup keeps it. Press Enter to keep each value. Before it changes a value
+you already set, it lists the change and asks. Your old file is saved as `.env.backup-<time>`.
+
+To do it by hand instead, follow the steps below.
 
 ### 1. Create a Discord bot
 
@@ -95,6 +113,8 @@ The LLM decides when to call tools based on natural language. No commands needed
 ### 2. Configure environment variables
 
 ```bash
+git clone https://github.com/justinquidli/discocentaur.git
+cd discocentaur
 cp .env.example .env
 # Fill in your values
 ```
@@ -102,14 +122,15 @@ cp .env.example .env
 | Variable | Required | Description |
 |---|---|---|
 | `DISCORD_TOKEN` | ✅ | Bot token from the Discord Developer Portal |
-| `ANTHROPIC_API_KEY` | ✅ | API key from [console.anthropic.com](https://console.anthropic.com) |
+| `DEFAULT_LLM_PROVIDER` | — | The AI the bot runs on: `anthropic` (default), `openai`, `gemini` or `hermes` (Nous Portal). Users can switch per channel |
+| AI key | ✅ | One key, for `DEFAULT_LLM_PROVIDER`: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `NOUS_API_KEY`. The bot won't start without it. Add more to switch providers |
+| `ANTHROPIC_API_KEY` | — | From [console.anthropic.com](https://console.anthropic.com). Required if the provider is `anthropic`. Conditional drops need it whatever the provider |
 | `QUIDLI_API_KEY` | ✅ | API key from [connect.quid.li](https://connect.quid.li) |
 | `MASTER_ENCRYPTION_KEY` | ✅ | A random secret you generate (not a Quidli key): 64 hex chars that encrypt the keys your users link. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Without it the bot runs, but users can't link keys. Back it up — see [Securing your bot](#securing-your-bot) |
 | `BOT_OWNER_ID` | ✅* | Your Discord user ID. Grants you the host Quidli wallet without `!connect`, **and** is the only account that can use the host's LLM keys by default. Leave it unset and nobody can — every user must bring their own key. |
 | `BANKR_API_KEY` | — | Your own [Bankr](https://bankr.bot/api) key, used only by `BOT_OWNER_ID`. Everyone else links their own with `!bankr <key>`. Needed for swaps and market questions; the bot runs without it, minus those ([details](#bankr--swaps-and-market-data)) |
 | `BRAVE_SEARCH_API_KEY` | — | From [brave.com/search/api](https://brave.com/search/api) — required for web search and conditional drops |
 | `CLAUDE_MODEL` | — | Defaults to `claude-sonnet-4-6` |
-| `DEFAULT_LLM_PROVIDER` | — | `anthropic` (default), `gemini`, `openai`, or `hermes` |
 | `GEMINI_API_KEY` | — | From [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
 | `GEMINI_MODEL` | — | Defaults to `gemini-2.0-flash` |
 | `OPENAI_API_KEY` | — | From [platform.openai.com](https://platform.openai.com) |
@@ -121,6 +142,7 @@ cp .env.example .env
 | `DISCORD_ACTIVE_CHANNELS` | — | Comma-separated channel IDs where the bot responds to all messages (not just @mentions) |
 | `DISCORD_ALLOWED_ROLES` | — | Comma-separated Discord role names allowed to use the bot in servers (DMs are not role-checked). Empty = everyone |
 | `DISCORD_ALLOWED_USERS` | — | Comma-separated Discord user IDs allowed to use the bot. Empty = everyone |
+| `HOME_GUILD_ID` | — | The server ID whose members the bot serves (member lists, presence, message search). Optional when the bot is in one server. `npm run setup` sets it ([Securing your bot](#securing-your-bot)) |
 | `SYSTEM_PROMPT` | — | Override the default system prompt |
 
 ### 3. Enable Smart Send (for token drops)
@@ -142,8 +164,8 @@ pm2 start ecosystem.config.cjs
 pm2 save
 ```
 
-Note the name mismatch: the repo is `discocentaur`, the pm2 process and the deploy directory on
-the box are both `claudetaur`.
+The pm2 process from `ecosystem.config.cjs` is named `claudetaur`, so pm2 commands use that name:
+`pm2 logs claudetaur`, `pm2 restart claudetaur`.
 
 ### 5. Before you push
 
@@ -548,7 +570,7 @@ Minds AI is a platform by Animoca Brands that lets you deploy custom AI agents t
 @DiscoCentaur cancel drop <id>
 ```
 
-Scheduled drops survive bot restarts. Conditional drops use Brave Search to evaluate the condition at the scheduled check time.
+Scheduled drops survive bot restarts. Conditional drops use Brave Search to evaluate the condition at the scheduled check time. Claude checks the condition, so conditional drops need `ANTHROPIC_API_KEY` on the bot, whatever `DEFAULT_LLM_PROVIDER` is. Without it the bot says so and schedules nothing.
 
 ## Channel watchers
 
@@ -707,6 +729,8 @@ Two related guards on the OpenAI-compatible path (OpenAI, OpenRouter, Hermes):
   with `{}`
 
 ## Troubleshooting
+
+**Bot stops at startup with "… is not set. Run `npm run setup`":** `.env` is missing `DISCORD_TOKEN` or the key for `DEFAULT_LLM_PROVIDER`. Run `npm run setup`, or add the key by hand.
 
 **"Stopped after 25 tool steps":** The model looped without finishing. Retry with a simpler
 request, or switch providers — nothing after the cap was executed.

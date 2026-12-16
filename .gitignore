@@ -1,5 +1,7 @@
 # Environment variables — never commit this
 .env
+# Backups `npm run setup` makes of .env
+.env.backup-*
 
 # Per-user API key database — contains sensitive data, never commit
 *.db

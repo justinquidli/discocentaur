@@ -1,10 +1,11 @@
 {
   "name": "centaur-discord",
   "version": "2.1.0",
-  "description": "Claude-powered Discord bot via Anthropic API",
+  "description": "Discord bot for Quidli Connect, on Claude, OpenAI, Gemini or Nous Portal",
   "main": "bot.js",
   "type": "module",
   "scripts": {
+    "setup": "node scripts/setup.mjs",
     "start": "node bot.js",
     "update": "node scripts/update.mjs",
     "dev": "node --watch bot.js",
