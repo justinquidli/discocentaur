@@ -1,6 +1,7 @@
 // Files that must be byte-identical in TeleCentaur and DiscoCentaur.
 // Checked by test/shared-sync.test.mjs; copied by `npm run sync-shared`.
 export const SHARED_FILES = [
+  'access-gate.js',
   'bankr.js',
   'connect-mcp.js',
   'default-chain.js',
@@ -11,6 +12,7 @@ export const SHARED_FILES = [
   'self-update.js',
   'shutdown.js',
   'wallet-balance.js',
+  'test/access-gate.test.mjs',
   'test/bankr.test.mjs',
   'test/connect-mcp.test.mjs',
   'test/default-chain.test.mjs',

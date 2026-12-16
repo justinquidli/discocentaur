@@ -136,12 +136,12 @@ cp .env.example .env
 | `OPENAI_API_KEY` | — | From [platform.openai.com](https://platform.openai.com) |
 | `OPENAI_MODEL` | — | Defaults to `gpt-4o` |
 | `NOUS_API_KEY` | — | From [portal.nousresearch.com](https://portal.nousresearch.com) — one key, 200+ models |
-| `NOUS_MODEL` | — | Defaults to `tencent/hy4-flash:free` (free tier, supports tool calling) |
+| `NOUS_MODEL` | — | Defaults to `upstage/solar-mini-4-5:free` (free tier, supports tool calling) |
 | `HOST_KEY_ALLOWED_USERS` | — | Handles/IDs allowed to spend the host's LLM keys. Empty = owner only |
 | `HOST_KEY_ALLOWED_ROLES` | — | Discord role names allowed to spend the host's LLM keys |
 | `DISCORD_ACTIVE_CHANNELS` | — | Comma-separated channel IDs where the bot responds to all messages (not just @mentions) |
 | `DISCORD_ALLOWED_ROLES` | — | Comma-separated Discord role names allowed to use the bot in servers (DMs are not role-checked). Empty = everyone |
-| `DISCORD_ALLOWED_USERS` | — | Comma-separated Discord user IDs allowed to use the bot. Empty = everyone |
+| `DISCORD_ALLOWED_USERS` | — | Comma-separated Discord user IDs allowed to use the bot: every command, DM and chat. The owner is always allowed. Empty = everyone |
 | `HOME_GUILD_ID` | — | The server ID whose members the bot serves (member lists, presence, message search). Optional when the bot is in one server. `npm run setup` sets it ([Securing your bot](#securing-your-bot)) |
 | `SYSTEM_PROMPT` | — | Override the default system prompt |
 
@@ -251,6 +251,14 @@ Your users link their own keys to your bot (`!connect`, `!bankr`, `!llm`, `!mind
 
 **Keep the bot to your server.** In the Discord Developer Portal, under Bot, turn **Public Bot** off so only you can add it to servers. If it's in more than one server, set `HOME_GUILD_ID` to the one whose members it serves: member lists, presence, message search and presence-based drops only work there, only for members, and search only covers channels the person asking can read.
 
+**Keep the bot to your people.** Set `DISCORD_ALLOWED_USERS` to the user IDs of the people it's for (you, as `BOT_OWNER_ID`, are always allowed). It covers everything, in servers and DMs: every command (`!connect`, `!llm`, `!balance`, `!guard`, `!confirm` and the rest) and chat. `DISCORD_ALLOWED_ROLES` is a separate, server-only check; see [Role management](#role-management).
+
+**What everyone else sees.** Only this, with nothing about you or how the bot is set up:
+
+> This is a private copy of DiscoCentaur, open only to people its owner has added. To use it yourself, set up your own copy (about 10 minutes): https://github.com/justinquidli/discocentaur#setup
+
+In a DM they get it every time. In a server they get it only when they speak to the bot (a mention, a reply to it, one of its commands, or any message in an active channel), and at most once an hour. They can still win a [watcher](#channel-watchers).
+
 **You can read your users' keys.** Encryption protects them from anyone who gets the database without the master key. It can't protect them from you, or from anyone who gets into the machine, because the bot needs the real key to act for the user. The bot tells users this when they link a key, and suggests they only link keys to bots they trust.
 
 **Look after the master key.**
@@ -272,6 +280,21 @@ Your users link their own keys to your bot (`!connect`, `!bankr`, `!llm`, `!mind
 - **Bankr:** restrict the key to your server's public IP address at bankr.bot/api, so a stolen key doesn't work anywhere else. Give users the IP to use.
 - **LLM keys:** set a spending limit with the provider.
 - **Wallets:** keep only what they're comfortable with in the Smart Send and Bankr wallets these keys control.
+
+## Sharing your keys
+
+The AI keys in `.env` are yours. Only you (`BOT_OWNER_ID`) can use them until you add people.
+
+To let someone use them, add their Discord username or user ID to `HOST_KEY_ALLOWED_USERS`. To let a whole role use them, add the role name to `HOST_KEY_ALLOWED_ROLES` (this works in servers only, since a DM has no roles). Then restart the bot:
+
+```
+HOST_KEY_ALLOWED_USERS=alice,123456789012345678
+HOST_KEY_ALLOWED_ROLES=Team,Moderators
+```
+
+Everyone on these lists spends your credits with the AI provider. Set a spending limit with the provider before you add anyone.
+
+If `DISCORD_ALLOWED_USERS` is set, they must be on that list too. Anyone else who can use the bot needs their own AI key (`!llm`). More in [Who can use the host's keys](#who-can-use-the-hosts-keys).
 
 ## Per-user API keys
 
@@ -511,13 +534,13 @@ encrypted (set `MASTER_ENCRYPTION_KEY`) and used instead of the host's:
 
 `switch to hermes` routes the channel through [Nous Portal](https://portal.nousresearch.com), an
 OpenAI-compatible gateway to 200+ models under one key. Set `NOUS_API_KEY` to give everyone the
-host default (`NOUS_MODEL`, defaults to `tencent/hy4-flash:free` — free tier and supports tool calling).
+host default (`NOUS_MODEL`, defaults to `upstage/solar-mini-4-5:free` — free tier and supports tool calling).
 
 Users can bring their own key and pick any model:
 
 ```
 !llm hermes <your-nous-key> anthropic/claude-sonnet-4.6
-!llm hermes <your-nous-key> tencent/hy4-flash:free
+!llm hermes <your-nous-key> upstage/solar-mini-4-5:free
 ```
 
 Model slugs are vendor-prefixed; free variants end in `:free`. Note that Nous's own docs advise
@@ -673,7 +696,7 @@ into a new release only once no payout (and no send) is running.
 
 Access to DiscoCentaur in servers is controlled by `DISCORD_ALLOWED_ROLES` in `.env`. Only members with those roles can interact with the bot or switch providers there.
 
-**DMs are not role-checked.** The role check runs only for server messages; a direct message to the bot skips it (`DISCORD_ALLOWED_USERS` still applies in DMs, and the host's LLM keys still need `BOT_OWNER_ID`, `HOST_KEY_ALLOWED_USERS` or `HOST_KEY_ALLOWED_ROLES`). If the role list is meant to be a hard gate, set `DISCORD_ALLOWED_USERS` too.
+**DMs are not role-checked.** The role check runs only for server messages; a direct message to the bot skips it (`DISCORD_ALLOWED_USERS` applies everywhere, DMs included, and the host's LLM keys still need `BOT_OWNER_ID`, `HOST_KEY_ALLOWED_USERS` or `HOST_KEY_ALLOWED_ROLES`). If the role list is meant to be a hard gate, set `DISCORD_ALLOWED_USERS` too.
 
 **Granting access:**
 Assign the allowed role to a user in Discord (Server Settings → Roles, or right-click the user). There is no bot command for this — it's managed through Discord's native role system.
