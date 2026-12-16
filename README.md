@@ -33,6 +33,7 @@ This repo is the code, not a hosted service. Every copy someone runs is a separa
 - **Channel watchers** — send tokens to the first person who types a trigger phrase
 - **Contributor payouts** — "pay the contributors of <repo> 5000 BNKR for the last 3 days": scores merged PRs, posts the split, pays after `!confirm` (owner only, [details](#contributor-payouts))
 - **Cancel / reschedule** — manage pending scheduled drops and watchers
+- **Guided setup** — first time? Send `!setup`. A checklist in your DMs with a button for each key: tap, paste the key, done. No commands to learn ([details](#per-user-api-keys))
 - **Per-user API keys** — users can DM `!connect <key>` to link their own Quidli account
 - **Web search** — real-time data via Brave Search for conditional drops and factual questions
 - **Multi-LLM support** — switch between Claude, Gemini, OpenAI, OpenRouter, Hermes (Nous Portal, 200+ models), and Minds AI per channel
@@ -317,7 +318,9 @@ Sharing doesn't open a private bot: if `DISCORD_ALLOWED_USERS` is set, the other
 
 ## Per-user API keys
 
-Users can link their own Quidli account so drops use their Smart Send wallet:
+**First time? Send `!setup`** (in a DM, or in a channel and it DMs you). The bot shows what's linked and gives each missing item a button: Connect (needed to send), an AI (Anthropic, OpenAI, Gemini, Nous Portal with its free tier, or OpenRouter), and Bankr (optional, for swaps). Tap one, and it says where to get the key; paste the key into the DM. The bot checks it with one small request and stores it encrypted, the same as the commands below. Discord doesn't let bots delete your DMs, so delete the message with the key yourself. It waits 10 minutes for the key, and Cancel stops it. Someone who messages the bot with nothing set up gets the checklist on their own, at most once a day. If your DMs are closed, the bot says how to open them.
+
+The commands still work. Users can link their own Quidli account so drops use their Smart Send wallet:
 
 ```
 DM @DiscoCentaur: !connect <your-api-key>

@@ -20,8 +20,10 @@ const build = (names, consts, deps) =>
 test('every model lookup goes through the resolver (own, then shared); the raw lookup is only for managing keys', () => {
   assert.match(grab('getUserLlmKeyFor'), /return keySharing\.resolveKey\(discordId, provider\);/);
   assert.match(SRC, /createKeySharing\(\{ db, getOwnKey: getOwnLlmKeyFor, allows: \(id\) => accessGate\.allows\(id\) \}\)/);
-  // Its definition and !llm's "before": nothing that runs a model.
-  assert.equal([...SRC.matchAll(/getOwnLlmKeyFor\(/g)].length, 2);
+  // Its definition, !llm's "before", and !setup's checklist and "before": nothing that runs a model.
+  assert.equal([...SRC.matchAll(/getOwnLlmKeyFor\(/g)].length, 4);
+  assert.match(SRC, /ownAi: SHAREABLE_PROVIDERS\.filter\(\(p\) => getOwnLlmKeyFor\(id, p\)\)/);
+  assert.match(SRC, /const before = getOwnLlmKeyFor\(userId, provider\);\n[\s\S]{0,400}relinkEndsShares\(before, key\) \? await endKeyShares\(author, provider, 'replaced'\)/);
   assert.match(SRC, /const before = getOwnLlmKeyFor\(message\.author\.id, provider\);/);
 });
 
