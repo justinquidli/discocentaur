@@ -10,6 +10,7 @@
 //
 // Side-effect free (fetch is injectable) so tests can import it.
 // Shared byte-for-byte between TeleCentaur and DiscoCentaur.
+import { nousUserTag } from './nous-tags.js';
 import { CHAINS } from './default-chain.js';
 
 const CONNECT_MCP = 'https://mcp.connect.quid.li/';
@@ -103,7 +104,7 @@ export async function checkNous(key, preferred, fetchImpl = fetch) {
     const res = await fetchImpl(`${NOUS}/chat/completions`, {
       method: 'POST',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model, max_tokens: 50, messages: [{ role: 'user', content: 'Call ping.' }], tools: TOOL_PROBE }),
+      body: JSON.stringify({ model, max_tokens: 50, messages: [{ role: 'user', content: 'Call ping.' }], tools: TOOL_PROBE, tags: [nousUserTag(key)] }),
     });
     if (res.status === 401) return { ok: false, why: 'This key was rejected.' };
     let body = {};

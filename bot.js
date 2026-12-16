@@ -38,6 +38,7 @@ import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM
 import { createShutdown } from './shutdown.js';
 import { createAutoUpdater, supervised } from './self-update.js';
 import { setLongTimeout } from './long-timeout.js';
+import { nousFetch, NOUS_HOST } from './nous-tags.js';
 import { startupProblem, isUnset } from './startup-config.js';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -1905,7 +1906,12 @@ async function getOpenAIClient(userApiKey, baseURL) {
   const key = userApiKey || OPENAI_API_KEY;
   if (!key) throw new Error('No OpenAI API key available. DM me `!llm openai <key>` to connect your own.');
   const { default: OpenAI } = await import('openai');
-  return new OpenAI({ apiKey: key, ...LLM_TIMEOUT, ...(baseURL ? { baseURL } : {}) });
+  return new OpenAI({
+    apiKey: key,
+    ...LLM_TIMEOUT,
+    ...(baseURL ? { baseURL } : {}),
+    ...(baseURL && baseURL.includes(NOUS_HOST) ? { fetch: nousFetch(key) } : {}),
+  });
 }
 
 // ─── Conditional drop checker ─────────────────────────────────────────────────

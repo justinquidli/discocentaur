@@ -49,3 +49,16 @@ test('checkAiKey routes each provider to its API, with the bot\'s models', async
   assert.ok(urls.some((u) => u.startsWith('https://openrouter.ai/')));
   assert.equal((await checkAiKey('minds', 'k', {}, f)).ok, false);
 });
+
+test('the Nous check sends the user tag Nous now requires', async () => {
+  const { checkNous } = await import('../key-checks.js');
+  const { nousUserTag } = await import('../nous-tags.js');
+  let chatBody;
+  const fake = async (url, init) => {
+    if (String(url).endsWith('/models')) return { ok: true, status: 200, json: async () => ({ data: [{ id: 'upstage/solar-mini-4-5:free' }] }) };
+    chatBody = JSON.parse(init.body);
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { tool_calls: [{ function: { name: 'ping', arguments: '{}' } }] } }] }) };
+  };
+  await checkNous('k', null, fake);
+  assert.deepEqual(chatBody.tags, [nousUserTag('k')]);
+});
