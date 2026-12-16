@@ -233,6 +233,7 @@ function buildRunTool() {
     db: { prepare: () => ({ run: () => calls.push({ tool: 'db-write' }), all: () => [], get: () => null }) },
     scheduleDropJob: () => {},
     executeConditionalDrop: () => {},
+    setLongTimeout: () => {},
     // The key that checks a conditional drop's condition; null when the sender has none they may use.
     conditionCheckerFor: async () => ({ provider: 'anthropic', apiKey: 'k', host: false }),
     client: { users: { fetch: async () => null }, channels: { fetch: async () => null } },

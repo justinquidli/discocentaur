@@ -253,7 +253,7 @@ test('scheduling: no usable model → refused, nothing stored', async () => {
   assert.doesNotMatch(body, /ANTHROPIC_API_KEY/);
   const inserts = [];
   const checks = [];
-  const fn = new Function('BOT_OWNER_ID', 'QUIDLI_API_KEY', 'conditionCheckerFor', 'requireHomeMember', 'db', 'crypto', 'executeConditionalDrop', 'setTimeout',
+  const fn = new Function('BOT_OWNER_ID', 'QUIDLI_API_KEY', 'conditionCheckerFor', 'requireHomeMember', 'db', 'crypto', 'executeConditionalDrop', 'setLongTimeout',
     `return async function (name, input, { senderId, senderApiKey, senderUser, currentChannelId, senderMember = null, activeProvider = null }) {\n${body}\n  return 'fell through';\n};`,
   );
   const make = (checker) => fn(OWNER, 'host-quidli', async (...a) => { checks.push(a); return checker(); }, async () => {},
