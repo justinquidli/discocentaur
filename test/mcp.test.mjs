@@ -196,3 +196,65 @@ test('connect_me says private accounts exist: a count elsewhere, platform names 
   assert.doesNotMatch(JSON.stringify(dm), /secret\.bsky|\+336/, 'never handles or numbers, even in a DM');
   assert.equal(JSON.parse(redact(JSON.stringify({ accounts: [{ platform: 'github', exposed: true }] }))).privateAccounts, undefined);
 });
+
+// ── DM key commands never reach the model (2026-12-16) ───────────────────────
+// "!Connect KEY", "!connect\nKEY" or "!LLM openai sk-…" didn't match the
+// handlers and went to the AI provider as chat, key included.
+
+test('DM key commands are recognised however they are typed', () => {
+  const RE = SRC.match(/const DM_KEY_COMMAND_RE = (\/.*\/i);/)[1];
+  const norm = build(`const DM_KEY_COMMAND_RE = ${RE};\n${grab('normalizeDmCommand')}`, 'normalizeDmCommand');
+  assert.equal(norm('!Connect abc123'), '!connect abc123');
+  assert.equal(norm('!connect\nabc123'), '!connect abc123');
+  assert.equal(norm('  !CONNECT:  abc123 '), '!connect abc123');
+  assert.equal(norm('!LLM openai sk-123'), '!llm openai sk-123');
+  assert.equal(norm('!llm\topenai\nsk-123 gpt'), '!llm openai sk-123 gpt');
+  assert.equal(norm('!Minds key mind'), '!minds key mind');
+  assert.equal(norm('!LLM-Remove Nous'), '!llm-remove Nous');
+  assert.equal(norm('!connect'), '!connect ', 'bare command still reaches its handler (which asks for the key)');
+  assert.equal(norm('!connectivity check'), '!connectivity check', 'other words are left alone');
+  assert.equal(norm('hello there'), 'hello there');
+});
+
+test('a key command anywhere else in a DM is refused, not sent to the model', () => {
+  const i = SRC.indexOf('async function handleDM(');
+  const body = SRC.slice(i, SRC.indexOf('\n}\n', i));
+  assert.match(body, /const content = normalizeDmCommand\(message\.content\)/);
+  const guard = body.indexOf('if (KEY_IN_CHANNEL_RE.test(content))');
+  assert.ok(guard > 0 && guard < body.indexOf('await handleMessage(message)'));
+});
+
+test('!llm-remove maps nous to hermes and reports what really happened', () => {
+  const i = SRC.indexOf("content.startsWith('!llm-remove ')");
+  const block = SRC.slice(i, i + 1200);
+  assert.match(block, /\{ nous: 'hermes' \}/);
+  assert.match(block, /nothing was removed/);
+});
+
+// ── Server tools: home server only, and only what the asker can see ──────────
+
+test('message search only covers home-server channels the asker can read', () => {
+  const fn = grab('searchDiscordMessages');
+  assert.match(fn, /channel\.guildId !== activeGuild\?\.id/);
+  assert.match(fn, /permissionsFor\(requester\)/);
+  assert.match(fn, /PermissionFlagsBits\.ViewChannel, PermissionFlagsBits\.ReadMessageHistory/);
+  assert.ok(fn.indexOf('permissionsFor') < fn.indexOf('messages.fetch'), 'checked before reading anything');
+});
+
+test('member, presence and search tools require a home-server member', () => {
+  for (const tool of ['discord_get_role_members', 'discord_get_members_by_status', 'discord_search_messages']) {
+    const i = SRC.indexOf(`if (name === '${tool}')`);
+    assert.match(SRC.slice(i, i + 500), /await requireHomeMember\(senderId, currentChannelId\)/, tool);
+  }
+  assert.equal((SRC.match(/if \(input\.presenceFilter\) await requireHomeMember/g) ?? []).length, 2, 'presence-based scheduled and conditional drops');
+});
+
+test('requireHomeMember refuses other servers and non-members', async () => {
+  const home = { id: 'home', members: { fetch: async (id) => (id === 'member' ? { id } : Promise.reject(new Error('Unknown Member'))) } };
+  const client = { channels: { fetch: async (id) => ({ guildId: id === 'other-chan' ? 'other' : 'home' }) } };
+  const req = build(grab('requireHomeMember'), 'requireHomeMember', { activeGuild: home, client });
+  assert.deepEqual(await req('member', 'home-chan'), { id: 'member' });
+  await assert.rejects(req('member', 'other-chan'), /home server/);
+  await assert.rejects(req('stranger', 'home-chan'), /Only members/);
+  await assert.rejects(req('stranger', null), /Only members/, 'a DM from outside the server');
+});

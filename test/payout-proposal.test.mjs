@@ -64,3 +64,9 @@ test('a run that broadcasts nothing is never reported as paid', async (t) => {
   assert.match(src, /Exit 0 does NOT mean paid/);
   assert.match(src, /const sent = \/\^Sent\\\.\$\/m\.test\(out\) && hashes\.length > 0;/);
 });
+
+test('the payout CLI gets a bare environment, never the bot\'s secrets', async () => {
+  const { payoutEnv } = await import('../payout-proposal.js');
+  const env = payoutEnv({ PATH: '/bin', HOME: '/h', BANKR_API_KEY: 'bot-bankr', DISCORD_TOKEN: 't', MASTER_ENCRYPTION_KEY: 'm', ANTHROPIC_API_KEY: 'a' });
+  assert.deepEqual(env, { PATH: '/bin', HOME: '/h' });
+});

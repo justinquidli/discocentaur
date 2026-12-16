@@ -48,10 +48,21 @@ export function roundHash(label) {
   try { return createHash('sha256').update(readFileSync(path)).digest('hex'); } catch { return null; }
 }
 
+// The payout CLI gets a bare environment and reads everything else from its own
+// .env (--env-file). Passing the bot's environment handed it every bot secret
+// (Discord token, master key, AI keys), and because --env-file never overrides a
+// variable that is already set, the bot's BANKR_API_KEY replaced the payout's own
+// — the one meant only for its swaps. Exported for tests.
+export function payoutEnv(env = process.env) {
+  const out = {};
+  for (const k of ['PATH', 'HOME', 'USER', 'LANG', 'TMPDIR', 'TZ', 'NODE_EXTRA_CA_CERTS']) if (env[k] !== undefined) out[k] = env[k];
+  return out;
+}
+
 /** Run the payout CLI and hand back its output. */
 function run(args, timeoutMs) {
   return new Promise((done) => {
-    const child = spawn('node', args, { cwd: DIR, env: process.env });
+    const child = spawn('node', args, { cwd: DIR, env: payoutEnv() });
     let out = '', err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.stdout.on('data', (d) => { out += d; });
