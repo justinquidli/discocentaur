@@ -34,6 +34,7 @@ import { payoutProposal, payoutExecute, summariseRound, groundCheck, roundHash }
 import { createWorldGate, loadWorldConfig } from './world-id.js';
 import { createPayoutApprover, formatPayoutResult } from './payout-approval.js';
 import { appendFileSync } from 'node:fs';
+import { findPastedSecret, pastedSecretReply } from './pasted-secrets.js';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { createAutoUpdater, supervised } from './self-update.js';
@@ -3321,6 +3322,14 @@ async function handleDM(message) {
     return;
   }
 
+  // A key with no key command (bare, "/connect KEY", mid-sentence) would also
+  // go to the model: answer here instead (pasted-secrets.js).
+  const pasted = findPastedSecret(content);
+  if (pasted) {
+    await message.reply(pastedSecretReply(pasted, { prefix: '!', deleted: false, isPrivate: true })).catch(() => {});
+    return;
+  }
+
   // Anything else in a DM: full agent conversation, same as in a server channel
   await handleMessage(message);
 }
@@ -3845,6 +3854,14 @@ async function onMessageCreate(message) {
     const cmd = keyCmd[1].toLowerCase();
     const deleted = await message.delete().then(() => true).catch(() => false);
     await message.channel.send(`<@${message.author.id}> never post a key in a channel — DM me \`!${cmd} ...\` instead.${deleted ? ' (Deleted your message.)' : ' I could not delete it — delete it yourself and replace the key.'}`).catch(() => {});
+    return;
+  }
+  // A key with no key command: delete it if allowed, and keep it from watchers,
+  // history and the model (pasted-secrets.js)
+  const pasted = findPastedSecret(message.content);
+  if (pasted) {
+    const deleted = await message.delete().then(() => true).catch(() => false);
+    await message.channel.send(`<@${message.author.id}> ${pastedSecretReply(pasted, { prefix: '!', deleted, isPrivate: false })}`).catch(() => {});
     return;
   }
   // Check channel watchers on every message (no @mention needed)
