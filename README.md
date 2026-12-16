@@ -7,7 +7,7 @@ A Claude-powered Discord bot with [Quidli Connect](https://connect.quid.li) inte
 
 ## Your own copy, your own keys
 
-This repo is the code, not a hosted service. Every copy someone runs is a separate bot with its own Discord application, its own keys and its own database. Copies share nothing with each other: your keys only reach the copy you link them to. The copy Quidli runs, DiscoCentaur in the Quidli server, is a demo for trying it out.
+This repo is the code, not a hosted service. Every copy someone runs is a separate bot with its own Discord application, its own keys and its own database. Copies share nothing with each other: your keys only reach the copy you link them to. Quidli runs its own copy in its own server; to use DiscoCentaur, run your own ([Setup](#setup)).
 
 - **To use it in your own server, run your own copy** ([Setup](#setup)). Your keys then stay on your machine, and member lists, presence and search work for your server.
 - **Whoever runs a copy can read the keys linked to it.** Members link their Connect key (it can send from their wallet), their Bankr key and their AI keys. Encryption doesn't stop the person running the bot from reading them (see [Securing your bot](#securing-your-bot)). Only link your keys to a copy run by you or someone you trust.
@@ -72,7 +72,7 @@ The LLM decides when to call tools based on natural language. No commands needed
 - One AI key: Anthropic, OpenAI, Gemini or Nous Portal. `DEFAULT_LLM_PROVIDER` picks which one the bot runs on. Anthropic is recommended; a free [Nous Portal](https://portal.nousresearch.com) account unlocks tool-calling models at no cost
 - A Quidli Connect API key (from [connect.quid.li](https://connect.quid.li))
 - *(Optional)* Brave Search API key for web search and conditional drops
-- *(Optional)* More AI keys, to switch providers per channel. Conditional drops need an Anthropic key
+- *(Optional)* More AI keys, to switch providers per channel
 
 ## Setup
 
@@ -124,7 +124,7 @@ cp .env.example .env
 | `DISCORD_TOKEN` | ✅ | Bot token from the Discord Developer Portal |
 | `DEFAULT_LLM_PROVIDER` | — | The AI the bot runs on: `anthropic` (default), `openai`, `gemini` or `hermes` (Nous Portal). Users can switch per channel |
 | AI key | ✅ | One key, for `DEFAULT_LLM_PROVIDER`: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `NOUS_API_KEY`. The bot won't start without it. Add more to switch providers |
-| `ANTHROPIC_API_KEY` | — | From [console.anthropic.com](https://console.anthropic.com). Required if the provider is `anthropic`. Conditional drops need it whatever the provider |
+| `ANTHROPIC_API_KEY` | — | From [console.anthropic.com](https://console.anthropic.com). Required if the provider is `anthropic` |
 | `QUIDLI_API_KEY` | ✅ | API key from [connect.quid.li](https://connect.quid.li) |
 | `MASTER_ENCRYPTION_KEY` | ✅ | A random secret you generate (not a Quidli key): 64 hex chars that encrypt the keys your users link. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Without it the bot runs, but users can't link keys. Back it up — see [Securing your bot](#securing-your-bot) |
 | `BOT_OWNER_ID` | ✅* | Your Discord user ID. Grants you the host Quidli wallet without `!connect`, **and** is the only account that can use the host's LLM keys by default. Leave it unset and nobody can — every user must bring their own key. |
@@ -570,7 +570,9 @@ Minds AI is a platform by Animoca Brands that lets you deploy custom AI agents t
 @DiscoCentaur cancel drop <id>
 ```
 
-Scheduled drops survive bot restarts. Conditional drops use Brave Search to evaluate the condition at the scheduled check time. Claude checks the condition, so conditional drops need `ANTHROPIC_API_KEY` on the bot, whatever `DEFAULT_LLM_PROVIDER` is. Without it the bot says so and schedules nothing.
+Scheduled drops survive bot restarts. Conditional drops use Brave Search to evaluate the condition at the scheduled check time.
+
+The condition is checked with the AI key of whoever scheduled the drop: one they linked with `!llm` (Anthropic, OpenAI, Gemini, OpenRouter or Nous), preferring the provider they were using. The host's keys are used only for the owner and people allowed to use them ([Who can use the host's keys](#who-can-use-the-hosts-keys)), and that is checked again when the condition is. Someone with neither is told to link a key and nothing is scheduled; if they have none by check time, the drop is cancelled and they get a DM saying why.
 
 ## Channel watchers
 

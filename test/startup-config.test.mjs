@@ -55,27 +55,24 @@ test('getAnthropicClient: no host key gives a clear message; a user key still wo
   assert.equal(build('getAnthropicClient', { anthropic: host, Anthropic: FakeAnthropic, LLM_TIMEOUT: {}, DEFAULT_LLM_PROVIDER: 'anthropic' })(null), host);
 });
 
-test('a due conditional drop with no host Anthropic key tells the sender instead of crashing', async () => {
+// Which key checks a conditional drop is tested in condition-check.test.mjs.
+test('a due conditional drop whose model call fails tells the sender instead of crashing', async () => {
   const sent = [];
   const job = { id: 'j', sender_id: 'u', drop_input: JSON.stringify({ condition: 'it rains', dropParams: {} }) };
   const db = { prepare: (sql) => ({ get: () => job, run: () => {} }) };
   const client = { users: { fetch: async () => ({ send: async (m) => { sent.push(m); } }) } };
   let dropped = false;
   const run = build('executeConditionalDrop', {
-    db, client, anthropic: null, CLAUDE_MODEL: 'm', braveSearch: async () => [],
+    db, client, braveSearch: async () => [],
+    conditionCheckerFor: async () => ({ provider: 'anthropic', apiKey: 'k', host: false }),
+    conditionClient: async () => ({}),
+    evaluateCondition: async () => { throw new Error('401 invalid x-api-key'); },
     BOT_OWNER_ID: 'u', QUIDLI_API_KEY: 'q', getUserApiKey: () => null, getMembersByStatus: async () => [],
     quidliDrop: async () => { dropped = true; },
   });
   await run('j');
   assert.equal(dropped, false, 'nothing is sent');
-  assert.deepEqual(sent, ['⚠️ Conditional drop failed: no Anthropic key on this bot to check the condition']);
-});
-
-test('scheduling a conditional drop with no host Anthropic key is refused before anything is stored', () => {
-  const block = SRC.slice(SRC.indexOf("if (name === 'conditional_drop') {"));
-  const guard = block.indexOf("if (!anthropic) return JSON.stringify({ error: 'Conditional drops need ANTHROPIC_API_KEY on this bot");
-  assert.ok(guard > 0);
-  assert.ok(guard < block.indexOf('INSERT INTO scheduled_drops'));
+  assert.deepEqual(sent, ['⚠️ Conditional drop failed: 401 invalid x-api-key']);
 });
 
 test('"switch to claude" with no Claude key anywhere says so instead of switching', () => {
