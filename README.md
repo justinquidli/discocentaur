@@ -296,6 +296,25 @@ Everyone on these lists spends your credits with the AI provider. Set a spending
 
 If `DISCORD_ALLOWED_USERS` is set, they must be on that list too. Anyone else who can use the bot needs their own AI key (`!llm`). More in [Who can use the host's keys](#who-can-use-the-hosts-keys).
 
+### Share your own AI key
+
+Members can let teammates run on a key they linked with `!llm`. In a server channel or a DM:
+
+- `!llm-share <provider> @teammate`: type @ and pick them, as in any message.
+- Or reply to their message with `!llm-share <provider>`.
+
+To stop, use `!llm-unshare <provider> @teammate` (or reply to their message with it). `!llm-shares` shows who you share with and who shares with you. In a channel, it sends the list to your DMs.
+
+The provider is `anthropic`, `openai`, `gemini`, `hermes` (or `nous`) or `openrouter`. In a DM, their Discord user ID or their exact username in the bot's server works too. Display names and nicknames don't.
+
+They spend your credits. Set a spending limit on the key with the provider before you share it. They never see the key, and the bot never copies it: it reads yours each time they use it. Your model choice (for example your Hermes model) comes with it.
+
+Their own key comes first. A shared key comes next (the most recent share, if several people share one). The bot's own keys come last, and only for people allowed to use them.
+
+Removing your key (`!llm-remove`) stops sharing it. So does linking a different key for that provider: share the new one again if you want to. The other person gets a DM when a key is shared with them and when it stops.
+
+Sharing doesn't open a private bot: if `DISCORD_ALLOWED_USERS` is set, the other person must be on it. Only these AI keys can be shared. Connect (Quidli), Bankr and Minds keys can't.
+
 ## Per-user API keys
 
 Users can link their own Quidli account so drops use their Smart Send wallet:
@@ -529,6 +548,8 @@ encrypted (set `MASTER_ENCRYPTION_KEY`) and used instead of the host's:
 !llm hermes <key> [model]
 !llm-remove
 ```
+
+You can share these keys with specific people: see [Share your own AI key](#share-your-own-ai-key).
 
 ### Hermes / Nous Portal
 
